@@ -588,3 +588,5 @@ Alt Shift N:                 NormalizeWhitespace
 Alt Control S:               ExpandSelection
 
 Alt Shift S:                 ContractSelection
+
+Alt U:                       JumpTo2ifSection
