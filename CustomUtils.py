@@ -3,6 +3,13 @@ import N10X
 import re
 import os
 
+N10X._custom_utils_runtime = sys.modules[__name__]
+
+
+def _get_vim_mod():
+    """Returns the live active Vim runtime (whether loaded in __main__ by 10x or as module 'Vim')."""
+    return getattr(N10X, "_vim_runtime", None) or sys.modules.get("Vim")
+
 # ========================================================================
 # PRE-COMPILED REGULAR EXPRESSIONS (Optimized for Speed)
 # ========================================================================
@@ -55,11 +62,10 @@ def NormalizeWhitespace():
     or on the active cursor line(s) when nothing is selected.
     Strictly preserves leading indentation and keeps the selection active afterward.
     """
-    if not N10X.Editor.TextEditorHasFocus():
-        return
-
     line_count = N10X.Editor.GetLineCount()
-    vim_mod = sys.modules.get("Vim")
+    if line_count <= 0:
+        return
+    vim_mod = _get_vim_mod()
     in_vim_visual = bool(vim_mod is not None and getattr(vim_mod, "in_visual_mode", lambda: False)())
 
     N10X.Editor.PushUndoGroup()
@@ -204,7 +210,7 @@ def _get_unique_cursor_lines():
     return sorted({N10X.Editor.GetCursorPos(i)[1] for i in range(N10X.Editor.GetCursorCount())})
 
 def ToggleCheckbox():
-    if not N10X.Editor.TextEditorHasFocus():
+    if N10X.Editor.GetLineCount() <= 0:
         return
 
     target_lines, restore_single_sel, used_vim_visual = _collect_comment_target_lines()
@@ -245,7 +251,7 @@ def ToggleCheckbox():
         N10X.Editor.PopUndoGroup()
 
 def RemoveCheckbox():
-    if not N10X.Editor.TextEditorHasFocus():
+    if N10X.Editor.GetLineCount() <= 0:
         return
 
     target_lines, restore_single_sel, used_vim_visual = _collect_comment_target_lines()
@@ -462,7 +468,7 @@ def force_margins():
         return
 
     margin = SCROLL_MARGIN
-    vim_mod = sys.modules.get("Vim")
+    vim_mod = _get_vim_mod()
     if vim_mod is not None and getattr(vim_mod, "g_Opts", None) and vim_mod.g_Opts.vim_enabled:
         if (_cu_time.monotonic() - getattr(vim_mod, "_last_explicit_scroll_ts", 0.0)) < 0.25:
             return
@@ -743,7 +749,7 @@ def IncrementList(step=None):
     - Supports positive/negative integers, floats, and preserves zero-padding (e.g. 001 -> 002).
     - Optional `step` defaults to 1 (e.g. IncrementList(10) or ':IncrementList -5').
     """
-    if not N10X.Editor.TextEditorHasFocus() and step is None:
+    if N10X.Editor.GetLineCount() <= 0:
         return
 
     if step is None or str(step).strip() == "":
@@ -914,7 +920,7 @@ def _collect_comment_target_lines():
       4. Fallback: all unique cursor lines
     """
     line_count = N10X.Editor.GetLineCount()
-    vim_mod = sys.modules.get("Vim")
+    vim_mod = _get_vim_mod()
 
     if vim_mod is not None and getattr(vim_mod, "in_visual_mode", lambda: False)():
         s, e = vim_mod._visual_bounds()
@@ -1047,14 +1053,11 @@ def Clean2ifFile():
     Cleans the active selection if one exists (10x selection, rectangular
     selection, or Vim Visual mode), otherwise cleans the entire file.
     """
-    if not N10X.Editor.TextEditorHasFocus():
-        return
-
     line_count = N10X.Editor.GetLineCount()
     if line_count <= 0:
         return
 
-    vim_mod = sys.modules.get("Vim")
+    vim_mod = _get_vim_mod()
     in_selection = False
     used_vim_visual = False
 
@@ -1146,6 +1149,9 @@ def OnInterceptCommand(command):
             else:
                 ToggleUflex2fComment()
             return True
+    elif cmd_low == "expandregion" and not getattr(N10X, "_vim_folding_cmd", False):
+        ExpandSelection()
+        return True
     elif command == "StartDraggingRectSelect":
         _begin_rect_drag()
         return False
@@ -1167,7 +1173,8 @@ def _render_status_prompt():
     txt = _status_prompt_state["text"]
     cp = _status_prompt_state["cursor"]
     label = _status_prompt_state["label"]
-    hint = _status_prompt_state["hint"]
+    hint_fn = _status_prompt_state.get("hint_fn")
+    hint = hint_fn(txt) if callable(hint_fn) else _status_prompt_state["hint"]
     shown = txt[:cp] + "_" + txt[cp:]
     N10X.Editor.SetStatusBarText(f"{label}: {shown}  ({hint})")
 
@@ -1181,11 +1188,12 @@ def _close_status_prompt(cancel_msg=None):
         N10X.Editor.SetStatusBarText(cancel_msg)
 
 
-def _open_status_prompt(label, hint, on_submit, allow_empty=False, cancel_label="Operation"):
+def _open_status_prompt(label, hint, on_submit, allow_empty=False, cancel_label="Operation", hint_fn=None):
     global _status_prompt_state, _multiply_prompt_state
     _status_prompt_state = {
         "label": label,
         "hint": hint,
+        "hint_fn": hint_fn,
         "on_submit": on_submit,
         "allow_empty": allow_empty,
         "cancel_label": cancel_label,
@@ -1327,7 +1335,7 @@ def _capture_align_state():
     line_count = N10X.Editor.GetLineCount()
     target_lines = None
 
-    vim_mod = sys.modules.get("Vim")
+    vim_mod = _get_vim_mod()
     if vim_mod is not None and getattr(vim_mod, "in_visual_mode", lambda: False)():
         s, e = vim_mod._visual_bounds()
         y1, y2 = max(0, min(s[1], e[1])), min(line_count - 1, max(s[1], e[1]))
@@ -1627,7 +1635,7 @@ def AlignBy(expr=None):
         * Type a delimiter (e.g. =, ,, //) + Enter for Delimiter Alignment.
     - If `expr` is passed directly (e.g. AlignBy("") or AlignBy("=")), executes immediately.
     """
-    if not N10X.Editor.TextEditorHasFocus() and expr is None:
+    if N10X.Editor.GetLineCount() <= 0:
         return
 
     state = _capture_align_state()
@@ -1650,7 +1658,7 @@ def NormalizeAndAlign():
     non-empty block around cursor) and then applies Smart Whitespace Table Alignment
     in a single atomic undo group.
     """
-    if not N10X.Editor.TextEditorHasFocus():
+    if N10X.Editor.GetLineCount() <= 0:
         return
 
     state = _capture_align_state()
@@ -1778,7 +1786,7 @@ def _collect_selection_number_targets():
     cursor_positions = []
     used_vim_visual = False
 
-    vim_mod = sys.modules.get("Vim")
+    vim_mod = _get_vim_mod()
     if vim_mod is not None and getattr(vim_mod, "in_visual_mode", lambda: False)():
         used_vim_visual = True
         s, e = vim_mod._visual_bounds()
@@ -1915,7 +1923,7 @@ def _apply_number_transform(captured, transform_fn):
             if updated != line_clean:
                 N10X.Editor.SetLine(y, updated + eol)
 
-        vim_mod = sys.modules.get("Vim")
+        vim_mod = _get_vim_mod()
         vim_active = vim_mod is not None and getattr(vim_mod, "g_Opts", None) and vim_mod.g_Opts.vim_enabled
         if sel_info and not captured["used_vim_visual"] and not vim_active:
             s_pos, e_pos = sel_info
@@ -2055,7 +2063,7 @@ def MultiplySelection(factor=None):
     - If `factor` is omitted, opens an inline status-bar prompt ('Multiply by: _').
     - Outputs an integer if the result is a whole number, otherwise a clean float.
     """
-    if not N10X.Editor.TextEditorHasFocus() and factor is None:
+    if N10X.Editor.GetLineCount() <= 0:
         return
 
     captured = _collect_selection_number_targets()
@@ -2196,7 +2204,7 @@ def RoundSelection(decimals=None):
         * Type -N (e.g. '-1') to round to nearest 10^N.
     - If `decimals` is passed directly (e.g. RoundSelection(2) or :RoundSelection 2), applies immediately.
     """
-    if not N10X.Editor.TextEditorHasFocus() and decimals is None:
+    if N10X.Editor.GetLineCount() <= 0:
         return
 
     captured = _collect_selection_number_targets()
@@ -2349,7 +2357,7 @@ def MathSelection(expr=None):
     - Shorthand prefixes: '+50', '-86.35', '*2', '/1000', '//2', '%360', '**2'
     - Full expressions: 'x * 2 + 10', '(x - 5) / 1000', 'abs(x)', 'sqrt(x)', 'round(x, 2)'
     """
-    if not N10X.Editor.TextEditorHasFocus() and expr is None:
+    if N10X.Editor.GetLineCount() <= 0:
         return
 
     captured = _collect_selection_number_targets()
@@ -2487,7 +2495,7 @@ def JumpTo2ifSection():
     Opens 10x's fuzzy Find Symbol panel populated with every top-level section / keyword
     in the current .2if / .uflex2f file (or headings in a Markdown file) for instant jumping.
     """
-    if not N10X.Editor.TextEditorHasFocus():
+    if N10X.Editor.GetLineCount() <= 0:
         return
 
     all_sections = _collect_document_sections()
@@ -2912,7 +2920,7 @@ def _jump_update_preview():
 
     query = st["query"]
     matches = st["matches"]
-    vim_mod = sys.modules.get("Vim")
+    vim_mod = _get_vim_mod()
     scope_tag = " [file]" if st["whole_file"] else ""
 
     if query and matches:
@@ -3005,7 +3013,7 @@ def _jump_recompute_and_preview():
 
 
 def _jump_apply_target(origin_pos, target_pos, query, vim_active, vim_visual, vim_operator, land_at_end=False):
-    vim_mod = sys.modules.get("Vim") if vim_active else None
+    vim_mod = _get_vim_mod() if vim_active else None
     mx, my = target_pos
     qlen = len(query)
 
@@ -3055,7 +3063,7 @@ def _jump_finish(confirm=True, land_at_end=False):
     N10X._modal_input_active = False
     _jump_clear_visuals()
 
-    vim_mod = sys.modules.get("Vim") if st["vim_active"] else None
+    vim_mod = _get_vim_mod() if st["vim_active"] else None
     ox, oy = st["origin_pos"]
 
     if not confirm or not st["matches"]:
@@ -3093,7 +3101,7 @@ def _jump_finish(confirm=True, land_at_end=False):
 
 
 def _jump_detect_vim_context():
-    vim_mod = sys.modules.get("Vim")
+    vim_mod = _get_vim_mod()
     vim_active = bool(
         vim_mod is not None
         and getattr(vim_mod, "g_Opts", None)
@@ -3325,3 +3333,1919 @@ N10X.Editor.AddOnFileLosingFocusFunction(_on_jump_focus_lost)
 N10X._user_commands["JumpToChar"] = JumpToChar
 N10X._user_commands["JumpToCharNext"] = JumpToCharNext
 N10X._user_commands["JumpToCharPrev"] = JumpToCharPrev
+
+
+# ========================================================================
+# EMACS TEXT MANIPULATION SUITE (DATA, TABLES & LINE FILTERING)
+# ========================================================================
+import math as _cu_math
+
+
+def _emacs_sync_vim_cursor(x, y):
+    vim_mod = _get_vim_mod()
+    if (
+        vim_mod is not None
+        and getattr(vim_mod, "g_Opts", None)
+        and vim_mod.g_Opts.vim_enabled
+        and hasattr(vim_mod, "set_cursor")
+    ):
+        vim_mod.set_cursor(x, y)
+    else:
+        N10X.Editor.SetCursorPos((x, y))
+
+
+def _emacs_replace_line_range(y1, y2, new_clean_lines):
+    """
+    Replaces lines [y1..y2] (inclusive) with `new_clean_lines` inside an active
+    undo group. Works around 10x's SetTextRange trailing-LF stripping so trailing
+    empty lines are preserved, and cleanly deletes the range if `new_clean_lines` is empty.
+    """
+    line_count = N10X.Editor.GetLineCount()
+    if line_count <= 0:
+        return
+    lo = max(0, min(line_count - 1, y1))
+    hi = max(lo, min(line_count - 1, y2))
+
+    if new_clean_lines:
+        payload = "\n".join(new_clean_lines)
+        if len(new_clean_lines) >= 2 and new_clean_lines[-1] == "":
+            payload += "\n"
+        N10X.Editor.SetTextRange(lo, hi, payload)
+        return
+
+    max_line = line_count - 1
+    if lo == 0 and hi >= max_line:
+        last_len = len((N10X.Editor.GetLine(max_line) or "").rstrip("\r\n"))
+        N10X.Editor.SetSelection((0, 0), (last_len, max_line), cursor_index=0)
+        N10X.Editor.ExecuteCommand("Delete")
+        N10X.Editor.SetLine(0, "")
+        N10X.Editor.ClearSelection()
+    elif hi < max_line:
+        N10X.Editor.SetSelection((0, lo), (0, hi + 1), cursor_index=0)
+        N10X.Editor.ExecuteCommand("Delete")
+        N10X.Editor.ClearSelection()
+    else:
+        prev_len = len((N10X.Editor.GetLine(lo - 1) or "").rstrip("\r\n"))
+        hi_len = len((N10X.Editor.GetLine(hi) or "").rstrip("\r\n"))
+        N10X.Editor.SetSelection((prev_len, lo - 1), (hi_len, hi), cursor_index=0)
+        N10X.Editor.ExecuteCommand("Delete")
+        N10X.Editor.ClearSelection()
+
+
+def _emacs_capture_line_scope(whole_file_if_no_sel=True):
+    """
+    Captures (y1, y2, in_selection) from Vim Visual, rectangular selection,
+    10x selection, or falls back to whole file (or contiguous non-empty block).
+    """
+    line_count = N10X.Editor.GetLineCount()
+    if line_count <= 0:
+        return 0, -1, False
+
+    vim_mod = _get_vim_mod()
+    if vim_mod is not None and getattr(vim_mod, "in_visual_mode", lambda: False)():
+        s, e = vim_mod._visual_bounds()
+        y1 = max(0, min(s[1], e[1]))
+        y2 = min(line_count - 1, max(s[1], e[1]))
+        vim_mod.enter_normal_mode(pop_insert_undo=False)
+        return y1, y2, True
+
+    rect_sel = getattr(getattr(N10X.Editor, "buf", None), "rect_select", None)
+    if rect_sel is not None:
+        (_, sy), (_, ey) = rect_sel
+        return max(0, min(sy, ey)), min(line_count - 1, max(sy, ey)), True
+
+    cursor_cnt = max(1, N10X.Editor.GetCursorCount())
+    sel_ys = []
+    for idx in range(cursor_cnt):
+        sp, ep = N10X.Editor.GetCursorSelection(cursor_index=idx)
+        if sp != ep:
+            if (sp[1], sp[0]) > (ep[1], ep[0]):
+                sp, ep = ep, sp
+            sy, ey = sp[1], ep[1]
+            if ey > sy and ep[0] == 0:
+                ey -= 1
+            sel_ys.extend([max(0, sy), min(line_count - 1, ey)])
+    if sel_ys:
+        return min(sel_ys), max(sel_ys), True
+
+    if whole_file_if_no_sel:
+        return 0, line_count - 1, False
+
+    _, cy = N10X.Editor.GetCursorPos()
+    if not (N10X.Editor.GetLine(cy) or "").strip():
+        return cy, cy, False
+    sy = cy
+    while sy > 0 and (N10X.Editor.GetLine(sy - 1) or "").strip():
+        sy -= 1
+    ey = cy
+    while ey < line_count - 1 and (N10X.Editor.GetLine(ey + 1) or "").strip():
+        ey += 1
+    return sy, ey, False
+
+
+# --- 1. SortByColumn (Emacs sort-columns / sort-numeric-fields) ---
+def _capture_sort_column_state():
+    """
+    Detects either a horizontal column box (Vim <C-v>, SetCursorRectSelect, or
+    multi-cursor box with width > 0) or a line range (selection / contiguous block).
+    """
+    line_count = N10X.Editor.GetLineCount()
+    vim_mod = _get_vim_mod()
+
+    if vim_mod is not None and getattr(vim_mod, "in_visual_mode", lambda: False)():
+        s, e = vim_mod._visual_bounds()
+        vmode = vim_mod.g_Mode
+        dollar = getattr(vim_mod, "g_VisualDollar", False)
+        y1, y2 = max(0, min(s[1], e[1])), min(line_count - 1, max(s[1], e[1]))
+        vim_mod.enter_normal_mode(pop_insert_undo=False)
+        if vmode == vim_mod.Mode.VISUAL_BLOCK:
+            x1 = min(s[0], e[0])
+            x2 = None if dollar else (max(s[0], e[0]) + 1)
+            return {"y1": y1, "y2": y2, "col_slice": (x1, x2)}
+        return {"y1": y1, "y2": y2, "col_slice": None}
+
+    rect_sel = getattr(getattr(N10X.Editor, "buf", None), "rect_select", None)
+    if rect_sel is not None:
+        (sx, sy), (ex, ey) = rect_sel
+        y1, y2 = max(0, min(sy, ey)), min(line_count - 1, max(sy, ey))
+        x1, x2 = min(sx, ex), max(sx, ex)
+        col_slice = (x1, x2) if x2 > x1 else None
+        return {"y1": y1, "y2": y2, "col_slice": col_slice}
+
+    cursor_cnt = max(1, N10X.Editor.GetCursorCount())
+    if cursor_cnt > 1:
+        box_ranges = []
+        all_cursor_ys = []
+        for idx in range(cursor_cnt):
+            cy_i = N10X.Editor.GetCursorPos(idx)[1]
+            if 0 <= cy_i < line_count:
+                all_cursor_ys.append(cy_i)
+            sp, ep = N10X.Editor.GetCursorSelection(cursor_index=idx)
+            if sp != ep and sp[1] == ep[1]:
+                box_ranges.append((sp[1], min(sp[0], ep[0]), max(sp[0], ep[0])))
+        if box_ranges and len(all_cursor_ys) >= 2:
+            x1 = min(r[1] for r in box_ranges)
+            x2 = max(r[2] for r in box_ranges)
+            return {"y1": min(all_cursor_ys), "y2": max(all_cursor_ys), "col_slice": (x1, x2)}
+
+    y1, y2, _ = _emacs_capture_line_scope(whole_file_if_no_sel=False)
+    return {"y1": y1, "y2": y2, "col_slice": None}
+
+
+def _parse_sort_spec(raw_spec, has_col_slice):
+    """
+    Parses sort spec like '', 'desc', 'r', '2', '2 desc', '-1 r', '3 asc'.
+    Returns (field_index_1based_or_None, reverse_bool) or None on invalid input.
+    """
+    text = str(raw_spec or "").strip()
+    if not text:
+        return (None if has_col_slice else 1), False
+
+    tokens = text.split()
+    reverse = False
+    field_idx = None
+
+    for tok in tokens:
+        low = tok.lower()
+        if low in ("r", "rev", "reverse", "desc", "d", "-"):
+            reverse = True
+        elif low in ("asc", "a", "+"):
+            reverse = False
+        elif re.match(r"^[+-]?\d+$", tok):
+            val = int(tok)
+            if val == 0:
+                return None
+            field_idx = val
+        else:
+            return None
+
+    if field_idx is None and not has_col_slice:
+        field_idx = 1
+    return field_idx, reverse
+
+
+def _execute_sort_by_column(state, raw_spec):
+    y1, y2 = state["y1"], state["y2"]
+    col_slice = state["col_slice"]
+    if y2 <= y1:
+        N10X.Editor.SetStatusBarText("SortByColumn: Requires at least 2 lines.")
+        return
+
+    parsed = _parse_sort_spec(raw_spec, has_col_slice=(col_slice is not None))
+    if parsed is None:
+        N10X.Editor.SetStatusBarText(f"SortByColumn: Invalid sort spec '{raw_spec}'.")
+        return
+    field_idx, reverse = parsed
+
+    rows = []
+    for y in range(y1, y2 + 1):
+        raw = N10X.Editor.GetLine(y) or ""
+        line_clean = raw.rstrip("\r\n")
+        eol = raw[len(line_clean):]
+        if field_idx is not None:
+            toks = RE_NON_WS.findall(line_clean)
+            if field_idx > 0:
+                key_str = toks[field_idx - 1] if (field_idx - 1) < len(toks) else ""
+            else:
+                key_str = toks[field_idx] if (-field_idx) <= len(toks) else ""
+        else:
+            x1, x2 = col_slice
+            key_str = line_clean[x1:] if x2 is None else line_clean[x1:x2]
+            key_str = key_str.strip()
+        rows.append((line_clean, eol, key_str))
+
+    # Auto-detect numeric column if all non-empty keys parse as numbers
+    non_empty_keys = [r[2] for r in rows if r[2] != ""]
+    is_numeric = bool(non_empty_keys)
+    parsed_nums = []
+    if is_numeric:
+        for _, _, ks in rows:
+            if ks == "":
+                parsed_nums.append(None)
+                continue
+            m_num = re.match(r"^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$", ks)
+            if m_num:
+                try:
+                    parsed_nums.append(Decimal(m_num.group(0)))
+                except InvalidOperation:
+                    is_numeric = False
+                    break
+            else:
+                is_numeric = False
+                break
+
+    indexed = list(enumerate(rows))
+    if is_numeric:
+        non_empty_items = [it for it in indexed if parsed_nums[it[0]] is not None]
+        empty_items = [it for it in indexed if parsed_nums[it[0]] is None]
+        non_empty_items.sort(key=lambda it: (parsed_nums[it[0]], it[1][2].lower()), reverse=reverse)
+        ordered = non_empty_items + empty_items
+    else:
+        non_empty_items = [it for it in indexed if it[1][2] != ""]
+        empty_items = [it for it in indexed if it[1][2] == ""]
+        non_empty_items.sort(key=lambda it: it[1][2].lower(), reverse=reverse)
+        ordered = non_empty_items + empty_items
+
+    orig_eols = [r[1] for r in rows]
+    N10X.Editor.PushUndoGroup()
+    N10X.Editor.BeginTextUpdate()
+    try:
+        for offset, (_, (sorted_clean, _, _)) in enumerate(ordered):
+            y = y1 + offset
+            N10X.Editor.SetLine(y, sorted_clean + orig_eols[offset])
+        N10X.Editor.ClearMultiCursors()
+        N10X.Editor.ClearSelection()
+        _emacs_sync_vim_cursor(0, y1)
+    finally:
+        N10X.Editor.EndTextUpdate()
+        N10X.Editor.PopUndoGroup()
+
+    mode_str = "numeric" if is_numeric else "text"
+    dir_str = "desc" if reverse else "asc"
+    col_str = f"col {field_idx}" if field_idx is not None else "selected block"
+    N10X.Editor.SetStatusBarText(f"Sorted {len(rows)} lines by {col_str} ({mode_str}, {dir_str}).")
+
+
+def SortByColumn(spec=None):
+    """
+    Emacs sort-columns / sort-numeric-fields:
+    Sorts entire rows by either:
+      - The active column block (Vim <C-v>, Alt+Drag box, or SetCursorRectSelect), OR
+      - A 1-based column/field index (negative indices count from right, e.g. -1 = last col).
+    Auto-detects numeric vs text sorting. Append 'desc' or 'r' for descending order.
+    """
+    if N10X.Editor.GetLineCount() <= 0:
+        return
+
+    state = _capture_sort_column_state()
+    if state["y2"] <= state["y1"]:
+        N10X.Editor.SetStatusBarText("SortByColumn: Requires at least 2 lines.")
+        return
+
+    if spec is not None:
+        _execute_sort_by_column(state, spec)
+        return
+
+    if state["col_slice"] is not None:
+        _execute_sort_by_column(state, "")
+        return
+
+    _open_status_prompt(
+        label="Sort by col",
+        hint="1-based col # (e.g. 2, -1, 3 desc) | Enter = col 1 | Esc = cancel",
+        on_submit=lambda typed: _execute_sort_by_column(state, typed),
+        allow_empty=True,
+        cancel_label="SortByColumn",
+    )
+
+
+# --- 2. RectangleNumberLines (Emacs C-x r N) ---
+def _capture_rect_number_targets():
+    """
+    Captures per-line insertion positions [(y, col), ...] sorted top-to-bottom.
+    Matches Emacs C-x r N semantics: always inserts at the left edge of the rectangle/cursor
+    without overwriting characters on the line.
+    """
+    line_count = N10X.Editor.GetLineCount()
+    vim_mod = _get_vim_mod()
+
+    if vim_mod is not None and getattr(vim_mod, "in_visual_mode", lambda: False)():
+        s, e = vim_mod._visual_bounds()
+        vmode = vim_mod.g_Mode
+        y1, y2 = max(0, min(s[1], e[1])), min(line_count - 1, max(s[1], e[1]))
+        vim_mod.enter_normal_mode(pop_insert_undo=False)
+        col = min(s[0], e[0]) if vmode == vim_mod.Mode.VISUAL_BLOCK else 0
+        return [(y, col) for y in range(y1, y2 + 1)]
+
+    rect_sel = getattr(getattr(N10X.Editor, "buf", None), "rect_select", None)
+    if rect_sel is not None:
+        (sx, sy), (ex, ey) = rect_sel
+        y1, y2 = max(0, min(sy, ey)), min(line_count - 1, max(sy, ey))
+        col = min(sx, ex)
+        return [(y, col) for y in range(y1, y2 + 1)]
+
+    cursor_cnt = max(1, N10X.Editor.GetCursorCount())
+    if cursor_cnt > 1:
+        targets = []
+        for idx in range(cursor_cnt):
+            sp, ep = N10X.Editor.GetCursorSelection(cursor_index=idx)
+            if sp != ep and sp[1] == ep[1]:
+                targets.append((sp[1], min(sp[0], ep[0])))
+            else:
+                cx, cy = N10X.Editor.GetCursorPos(idx)
+                targets.append((cy, cx))
+        targets.sort(key=lambda t: (t[0], t[1]))
+        return targets
+
+    sp, ep = N10X.Editor.GetCursorSelection(cursor_index=0)
+    if sp != ep:
+        if (sp[1], sp[0]) > (ep[1], ep[0]):
+            sp, ep = ep, sp
+        sy, ey = sp[1], ep[1]
+        if ey > sy and ep[0] == 0:
+            ey -= 1
+        return [(y, 0) for y in range(max(0, sy), min(line_count - 1, ey) + 1)]
+
+    y1, y2, _ = _emacs_capture_line_scope(whole_file_if_no_sel=False)
+    cx, _ = N10X.Editor.GetCursorPos()
+    return [(y, cx) for y in range(y1, y2 + 1)]
+
+
+def _parse_rect_number_spec(raw_spec):
+    """
+    Parses RectangleNumberLines spec:
+      - ''               -> (start=1, step=1, fmt=None)
+      - '10'             -> (10, 1, None)
+      - '10 5'           -> (10, 5, None)
+      - 'EL_%03d '       -> (1, 1, 'EL_%03d ')
+      - '10 2 NODE_%02d' -> (10, 2, 'NODE_%02d')
+      - '0 0.5 %.2f '    -> (Decimal('0'), Decimal('0.5'), '%.2f ')
+    Returns (start_num, step_num, fmt_or_None) or None on invalid input.
+    """
+    text = str(raw_spec or "")
+    stripped = text.strip()
+    if not stripped:
+        return 1, 1, None
+
+    num_pat = r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)"
+    pct_idx = text.find("%")
+    if pct_idx >= 0:
+        m = re.match(rf"^\s*({num_pat})?(?:\s+({num_pat}))?(?:\s+(.*))?$", text)
+        if m and m.group(1) is not None and m.group(3) and "%" in m.group(3):
+            s_raw, st_raw, fmt = m.group(1), m.group(2), m.group(3)
+            is_flt = "." in s_raw or (st_raw is not None and "." in st_raw)
+            start = Decimal(s_raw) if is_flt else int(s_raw)
+            step = (Decimal(st_raw) if is_flt else int(st_raw)) if st_raw is not None else (Decimal(1) if is_flt else 1)
+        else:
+            start, step, fmt = 1, 1, text.lstrip()
+        try:
+            _ = fmt % (float(start) if isinstance(start, Decimal) else start)
+        except Exception:
+            return None
+        return start, step, fmt
+
+    parts = re.split(r"[\s,]+", stripped)
+    if len(parts) > 2:
+        return None
+    try:
+        if any("." in p for p in parts):
+            start = Decimal(parts[0])
+            step = Decimal(parts[1]) if len(parts) == 2 else Decimal(1)
+        else:
+            start = int(parts[0])
+            step = int(parts[1]) if len(parts) == 2 else 1
+    except (ValueError, InvalidOperation):
+        return None
+    return start, step, None
+
+
+def _execute_rect_number(targets, raw_spec):
+    parsed = _parse_rect_number_spec(raw_spec)
+    if parsed is None:
+        N10X.Editor.SetStatusBarText(f"RectangleNumberLines: Invalid format '{raw_spec}'.")
+        return
+    start, step, fmt = parsed
+    n = len(targets)
+    if n == 0:
+        return
+
+    values = [start + i * step for i in range(n)]
+    if fmt is not None:
+        use_int_fmt = bool(re.search(r"%[^%]*[diouxX]", fmt))
+        try:
+            labels = [
+                fmt % (int(v) if use_int_fmt else (float(v) if isinstance(v, Decimal) else v))
+                for v in values
+            ]
+        except (TypeError, ValueError):
+            N10X.Editor.SetStatusBarText(f"RectangleNumberLines: Invalid printf format '{fmt}'.")
+            return
+    else:
+        if isinstance(start, Decimal):
+            dec_places = max(0, -start.as_tuple().exponent, -step.as_tuple().exponent)
+            str_vals = [f"{Decimal(0) if v == 0 else v:.{dec_places}f}" for v in values]
+        else:
+            str_vals = [str(v) for v in values]
+        width = max(len(sv) for sv in str_vals)
+        labels = [sv.rjust(width) + " " for sv in str_vals]
+
+    by_line = {}
+    for (y, col), lbl in zip(targets, labels):
+        by_line.setdefault(y, []).append((col, lbl))
+
+    N10X.Editor.PushUndoGroup()
+    N10X.Editor.BeginTextUpdate()
+    try:
+        for y in sorted(by_line.keys()):
+            raw = N10X.Editor.GetLine(y)
+            if raw is None:
+                continue
+            line_clean = raw.rstrip("\r\n")
+            eol = raw[len(line_clean):]
+            updated = line_clean
+            for col, lbl in sorted(by_line[y], key=lambda it: it[0], reverse=True):
+                if col > len(updated):
+                    updated = updated + (" " * (col - len(updated)))
+                updated = updated[:col] + lbl + updated[col:]
+            N10X.Editor.SetLine(y, updated + eol)
+        N10X.Editor.ClearMultiCursors()
+        N10X.Editor.ClearSelection()
+        _emacs_sync_vim_cursor(targets[0][1], targets[0][0])
+    finally:
+        N10X.Editor.EndTextUpdate()
+        N10X.Editor.PopUndoGroup()
+
+    st_disp = _format_decimal_clean(start) if isinstance(start, Decimal) else start
+    sp_disp = _format_decimal_clean(step) if isinstance(step, Decimal) else step
+    N10X.Editor.SetStatusBarText(f"Numbered {n} line(s) starting at {st_disp} (step {sp_disp}).")
+
+
+def RectangleNumberLines(spec=None):
+    """
+    Emacs C-x r N (rectangle-number-lines):
+    Inserts (or replaces inside a box) a sequential numbered column across a
+    rectangular / multi-cursor / Visual-Block / line selection.
+    Prompt syntax: Enter = 1..N | '10 5' = start 10, step 5 | '1 1 EL_%03d ' = printf format.
+    """
+    if N10X.Editor.GetLineCount() <= 0:
+        return
+
+    targets = _capture_rect_number_targets()
+    if not targets:
+        return
+
+    if spec is not None:
+        _execute_rect_number(targets, spec)
+        return
+
+    _open_status_prompt(
+        label="Number lines",
+        hint="Enter = 1..N | start [step] [fmt] e.g. '10 5' or 'EL_%03d ' | Esc",
+        on_submit=lambda typed: _execute_rect_number(targets, typed),
+        allow_empty=True,
+        cancel_label="RectangleNumberLines",
+    )
+
+
+# --- 3. InlineCalc (Emacs Calc C-x * e) ---
+def _eval_inline_calc_expr(raw_expr):
+    """
+    Safely evaluates an inline mathematical expression using high-precision Decimal
+    plus standard trig/log/2-arg functions (sin, cos, tan, asin, acos, atan, atan2,
+    hypot, pow, rad, deg, sqrt, log, log10, exp, abs, round, min, max, pi, e) and
+    `^` or `**` exponentiation. Returns formatted result string or None if invalid.
+    """
+    text = str(raw_expr or "").strip()
+    if not text:
+        return None
+    if "^" in text and "**" not in text:
+        text = text.replace("^", "**")
+    try:
+        tree = _num_ast.parse(text, mode="eval")
+    except SyntaxError:
+        return None
+
+    uses_approx = ("/" in text and "//" not in text) or bool(
+        re.search(
+            r"\b(?:sin|cos|tan|asin|acos|atan|atan2|hypot|pow|rad|deg|sqrt|log|log10|exp|pi|e)\b",
+            text,
+            re.IGNORECASE,
+        )
+    )
+
+    def _eval(node):
+        if isinstance(node, _num_ast.Expression):
+            return _eval(node.body)
+        if isinstance(node, _num_ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+            seg = _num_ast.get_source_segment(text, node)
+            return Decimal(seg if seg else str(node.value))
+        if isinstance(node, _num_ast.Name):
+            low = node.id.lower()
+            if low == "pi":
+                return _MATH_PI_DEC
+            if low == "e":
+                return _MATH_E_DEC
+            raise ValueError(f"Unknown constant: {node.id}")
+        if isinstance(node, _num_ast.UnaryOp):
+            v = _eval(node.operand)
+            if isinstance(node.op, _num_ast.UAdd):
+                return v
+            if isinstance(node.op, _num_ast.USub):
+                return -v
+            raise ValueError("Unsupported unary op")
+        if isinstance(node, _num_ast.BinOp):
+            lhs, rhs = _eval(node.left), _eval(node.right)
+            if isinstance(node.op, _num_ast.Add):
+                return lhs + rhs
+            if isinstance(node.op, _num_ast.Sub):
+                return lhs - rhs
+            if isinstance(node.op, _num_ast.Mult):
+                return lhs * rhs
+            if isinstance(node.op, _num_ast.Div):
+                return lhs / rhs
+            if isinstance(node.op, _num_ast.FloorDiv):
+                return lhs // rhs
+            if isinstance(node.op, _num_ast.Mod):
+                return lhs % rhs
+            if isinstance(node.op, _num_ast.Pow):
+                if rhs == rhs.to_integral_value():
+                    return lhs ** int(rhs)
+                return Decimal(f"{float(lhs) ** float(rhs):.12g}")
+            raise ValueError("Unsupported binary op")
+        if isinstance(node, _num_ast.Call) and isinstance(node.func, _num_ast.Name):
+            fn = node.func.id.lower()
+            args = [_eval(a) for a in node.args]
+            if fn == "abs" and len(args) == 1:
+                return abs(args[0])
+            if fn == "sqrt" and len(args) == 1:
+                return args[0].sqrt()
+            if fn == "min" and len(args) >= 2:
+                return min(args)
+            if fn == "max" and len(args) >= 2:
+                return max(args)
+            if fn == "round" and len(args) in (1, 2):
+                nd = int(args[1]) if len(args) == 2 else 0
+                return args[0].quantize(Decimal(1).scaleb(-nd), rounding=ROUND_HALF_UP)
+            if fn == "pow" and len(args) == 2:
+                if args[1] == args[1].to_integral_value():
+                    return args[0] ** int(args[1])
+                return Decimal(f"{float(args[0]) ** float(args[1]):.12g}")
+            if fn == "atan2" and len(args) == 2:
+                return Decimal(f"{_cu_math.atan2(float(args[0]), float(args[1])):.12g}")
+            if fn == "hypot" and len(args) >= 2:
+                return Decimal(f"{_cu_math.hypot(*(float(a) for a in args)):.12g}")
+            f_map = {
+                "sin": _cu_math.sin,
+                "cos": _cu_math.cos,
+                "tan": _cu_math.tan,
+                "asin": _cu_math.asin,
+                "acos": _cu_math.acos,
+                "atan": _cu_math.atan,
+                "rad": _cu_math.radians,
+                "deg": _cu_math.degrees,
+                "log": _cu_math.log,
+                "log10": _cu_math.log10,
+                "exp": _cu_math.exp,
+            }
+            if fn in f_map and len(args) == 1:
+                return Decimal(f"{f_map[fn](float(args[0])):.12g}")
+            raise ValueError(f"Unsupported function: {fn}")
+        raise ValueError("Unsupported expression")
+
+    try:
+        with localcontext() as ctx:
+            ctx.prec = 28
+            res = _eval(tree)
+        return _format_decimal_clean(res, allow_repeating_round=uses_approx)
+    except Exception:
+        return None
+
+
+def _find_line_calc_span(ln):
+    """
+    Finds the expression span (c1, c2) on an unselected line `ln`, preserving
+    trailing `# ...` / `// ...` comments and trailing `;` / `,` delimiters.
+    """
+    # Strip trailing '#' comment first ('#' is never part of a valid arithmetic expression,
+    # even though ast.parse would otherwise accept and discard it!)
+    hash_idx = ln.find("#")
+    code_part = ln[:hash_idx] if hash_idx >= 0 else ln
+
+    def _span_from_code(sub_code):
+        trimmed_end = len(sub_code.rstrip(" \t;,"))
+        core = sub_code[:trimmed_end]
+        if not core.strip():
+            return None
+        eq_idx = core.rfind("=")
+        if eq_idx >= 0 and core[eq_idx + 1 :].strip():
+            rhs_slice = core[eq_idx + 1 :]
+            rhs_start = eq_idx + 1 + (len(rhs_slice) - len(rhs_slice.lstrip(" \t")))
+            return (rhs_start, trimmed_end)
+        lead = len(core) - len(core.lstrip(" \t"))
+        return (lead, trimmed_end)
+
+    cand = _span_from_code(code_part)
+    if cand is None:
+        return None
+
+    # Check if `code_part` has a trailing C/C++/JS `//` comment (distinguished from Python `//` floor div)
+    if "//" in code_part:
+        chunk_test = ln[cand[0] : cand[1]].strip()
+        expr_test = chunk_test[:-1].strip() if chunk_test.endswith("=") else chunk_test
+        if _eval_inline_calc_expr(expr_test) is None:
+            slash_idx = code_part.rfind("//")
+            alt = _span_from_code(code_part[:slash_idx])
+            if alt is not None:
+                return alt
+    return cand
+
+
+def InlineCalc():
+    """
+    Emacs Calc (C-x * e):
+    Evaluates mathematical expression(s) under the active selection (single, multi-cursor,
+    rectangular, or Vim Visual) or on the current line (RHS after '=' if present).
+    - Replaces the expression with its exact result.
+    - If the selection ends with '=' (e.g. '2 * pi * 5 ='), keeps the expression and appends the result!
+    """
+    line_count = N10X.Editor.GetLineCount()
+    if line_count <= 0:
+        return
+
+    spans_by_line = {}  # y -> list of (c1, c2)
+    vim_mod = _get_vim_mod()
+
+    if vim_mod is not None and getattr(vim_mod, "in_visual_mode", lambda: False)():
+        s, e = vim_mod._visual_bounds()
+        vmode = vim_mod.g_Mode
+        dollar = getattr(vim_mod, "g_VisualDollar", False)
+        vim_mod.enter_normal_mode(pop_insert_undo=False)
+        for y in range(max(0, s[1]), min(line_count - 1, e[1]) + 1):
+            ln = (N10X.Editor.GetLine(y) or "").rstrip("\r\n")
+            if vmode == vim_mod.Mode.VISUAL_BLOCK:
+                c1 = min(s[0], len(ln))
+                c2 = len(ln) if dollar else min(len(ln), e[0] + 1)
+            elif vmode == vim_mod.Mode.VISUAL_LINE:
+                c1, c2 = 0, len(ln)
+            else:
+                c1 = s[0] if y == s[1] else 0
+                c2 = min(len(ln), e[0] + 1) if y == e[1] else len(ln)
+            if c2 > c1:
+                spans_by_line.setdefault(y, []).append((c1, c2))
+    else:
+        rect_sel = getattr(getattr(N10X.Editor, "buf", None), "rect_select", None)
+        if rect_sel is not None:
+            (sx, sy), (ex, ey) = rect_sel
+            x1, x2 = min(sx, ex), max(sx, ex)
+            for y in range(max(0, min(sy, ey)), min(line_count - 1, max(sy, ey)) + 1):
+                ln = (N10X.Editor.GetLine(y) or "").rstrip("\r\n")
+                c1, c2 = min(x1, len(ln)), min(x2, len(ln))
+                if c2 > c1:
+                    spans_by_line.setdefault(y, []).append((c1, c2))
+        else:
+            cursor_cnt = max(1, N10X.Editor.GetCursorCount())
+            for idx in range(cursor_cnt):
+                sp, ep = N10X.Editor.GetCursorSelection(cursor_index=idx)
+                if sp != ep:
+                    if (sp[1], sp[0]) > (ep[1], ep[0]):
+                        sp, ep = ep, sp
+                    sy, ey = sp[1], ep[1]
+                    if ey > sy and ep[0] == 0:
+                        ey -= 1
+                    for y in range(max(0, sy), min(line_count - 1, ey) + 1):
+                        ln = (N10X.Editor.GetLine(y) or "").rstrip("\r\n")
+                        c1 = sp[0] if y == sy else 0
+                        c2 = ep[0] if (y == ey and not (ep[1] > sy and ep[0] == 0)) else len(ln)
+                        if c2 > c1:
+                            spans_by_line.setdefault(y, []).append((c1, c2))
+
+            if not spans_by_line:
+                # Fallback: evaluate current line(s) (RHS after '=' if present, else whole trimmed line)
+                for y in _get_unique_cursor_lines():
+                    ln = (N10X.Editor.GetLine(y) or "").rstrip("\r\n")
+                    span = _find_line_calc_span(ln)
+                    if span is not None and span[1] > span[0]:
+                        spans_by_line.setdefault(y, []).append(span)
+
+    edits_by_line = {}
+    last_result = ""
+    evaluated_count = 0
+
+    for y, spans in spans_by_line.items():
+        ln = (N10X.Editor.GetLine(y) or "").rstrip("\r\n")
+        for c1, c2 in spans:
+            chunk = ln[c1:c2]
+            trimmed = chunk.strip()
+            append_eq = trimmed.endswith("=")
+            expr_str = trimmed[:-1].strip() if append_eq else trimmed
+            res = _eval_inline_calc_expr(expr_str)
+            if res is None:
+                continue
+            if append_eq:
+                trail_ws = chunk[len(chunk.rstrip(" \t")) :]
+                core_chunk = chunk[: len(chunk) - len(trail_ws)]
+                sep = "" if core_chunk.endswith(" ") else " "
+                replacement = core_chunk + sep + res + trail_ws
+            else:
+                lead_ws = chunk[: len(chunk) - len(chunk.lstrip(" \t"))]
+                trail_ws = chunk[len(chunk.rstrip(" \t")) :]
+                replacement = lead_ws + res + trail_ws
+            edits_by_line.setdefault(y, []).append((c1, c2, replacement))
+            last_result = res
+            evaluated_count += 1
+
+    if not edits_by_line:
+        N10X.Editor.SetStatusBarText("InlineCalc: No valid math expression found.")
+        return
+
+    N10X.Editor.PushUndoGroup()
+    N10X.Editor.BeginTextUpdate()
+    try:
+        for y in sorted(edits_by_line.keys()):
+            raw = N10X.Editor.GetLine(y)
+            line_clean = raw.rstrip("\r\n")
+            eol = raw[len(line_clean):]
+            updated = line_clean
+            for c1, c2, repl in sorted(edits_by_line[y], key=lambda it: it[0], reverse=True):
+                updated = updated[:c1] + repl + updated[c2:]
+            N10X.Editor.SetLine(y, updated + eol)
+        N10X.Editor.ClearSelection()
+        if N10X.Editor.GetCursorCount() == 1:
+            cx, cy = N10X.Editor.GetCursorPos()
+            ln_len = len((N10X.Editor.GetLine(cy) or "").rstrip("\r\n"))
+            _emacs_sync_vim_cursor(min(cx, max(0, ln_len)), cy)
+    finally:
+        N10X.Editor.EndTextUpdate()
+        N10X.Editor.PopUndoGroup()
+
+    if evaluated_count == 1:
+        N10X.Editor.SetStatusBarText(f"InlineCalc: = {last_result}")
+    else:
+        N10X.Editor.SetStatusBarText(f"InlineCalc: evaluated {evaluated_count} expressions.")
+
+
+# --- 4. KeepLines & FlushLines (Emacs M-x keep-lines / flush-lines) ---
+def _compile_smartcase_regex(pattern):
+    flags = 0 if any(c.isupper() for c in pattern) else re.IGNORECASE
+    try:
+        return re.compile(pattern, flags)
+    except re.error:
+        return None
+
+
+def _execute_line_filter(scope, pattern, keep=True):
+    y1, y2, in_sel = scope
+    rx = _compile_smartcase_regex(pattern)
+    if rx is None:
+        N10X.Editor.SetStatusBarText(f"{'KeepLines' if keep else 'FlushLines'}: Invalid regex '{pattern}'.")
+        return
+
+    kept = []
+    removed = 0
+    for y in range(y1, y2 + 1):
+        line_clean = (N10X.Editor.GetLine(y) or "").rstrip("\r\n")
+        matched = bool(rx.search(line_clean))
+        if (matched and keep) or (not matched and not keep):
+            kept.append(line_clean)
+        else:
+            removed += 1
+
+    if removed == 0:
+        N10X.Editor.SetStatusBarText(
+            f"{'KeepLines' if keep else 'FlushLines'}: 0 lines removed."
+        )
+        return
+
+    N10X.Editor.PushUndoGroup()
+    N10X.Editor.BeginTextUpdate()
+    try:
+        _emacs_replace_line_range(y1, y2, kept)
+        new_max = max(0, N10X.Editor.GetLineCount() - 1)
+        N10X.Editor.ClearSelection()
+        _emacs_sync_vim_cursor(0, min(y1, new_max))
+    finally:
+        N10X.Editor.EndTextUpdate()
+        N10X.Editor.PopUndoGroup()
+
+    scope_str = " (selection)" if in_sel else ""
+    verb = "Kept" if keep else "Flushed"
+    cnt = len(kept) if keep else removed
+    N10X.Editor.SetStatusBarText(
+        f"{'KeepLines' if keep else 'FlushLines'}: {verb} {cnt} line(s), removed {removed}{scope_str}."
+    )
+
+
+def _start_line_filter(pattern, keep=True):
+    if N10X.Editor.GetLineCount() <= 0:
+        return
+    scope = _emacs_capture_line_scope(whole_file_if_no_sel=True)
+    y1, y2, in_sel = scope
+    if y2 < y1:
+        return
+
+    if pattern is not None and str(pattern) != "":
+        _execute_line_filter(scope, str(pattern), keep=keep)
+        return
+
+    snapshot = [(N10X.Editor.GetLine(y) or "").rstrip("\r\n") for y in range(y1, y2 + 1)]
+    total = len(snapshot)
+    scope_lbl = "selection" if in_sel else "file"
+
+    def _live_hint(txt):
+        if not txt:
+            return f"regex over {total} lines in {scope_lbl} | Enter: apply | Esc: cancel"
+        rx = _compile_smartcase_regex(txt)
+        if rx is None:
+            return "invalid regex..."
+        hits = sum(1 for ln in snapshot if rx.search(ln))
+        return f"{hits}/{total} lines match | Enter: {'keep only these' if keep else 'delete these'} | Esc"
+
+    _open_status_prompt(
+        label="Keep lines" if keep else "Flush lines",
+        hint="Enter regex, Esc to cancel",
+        on_submit=lambda pat: _execute_line_filter(scope, pat, keep=keep),
+        allow_empty=False,
+        cancel_label="KeepLines" if keep else "FlushLines",
+        hint_fn=_live_hint,
+    )
+
+
+def KeepLines(pattern=None):
+    """Emacs M-x keep-lines: keeps only lines matching smartcase regex (in selection or whole file)."""
+    _start_line_filter(pattern, keep=True)
+
+
+def FlushLines(pattern=None):
+    """Emacs M-x flush-lines: deletes all lines matching smartcase regex (in selection or whole file)."""
+    _start_line_filter(pattern, keep=False)
+
+
+# --- 5. DeleteDuplicateLines (Emacs M-x delete-duplicate-lines) ---
+def DeleteDuplicateLines():
+    """
+    Emacs M-x delete-duplicate-lines:
+    Removes duplicate non-empty lines in the active selection (or whole file) while
+    strictly preserving original line order and paragraph blank-line separators.
+    """
+    if N10X.Editor.GetLineCount() <= 0:
+        return
+
+    y1, y2, in_sel = _emacs_capture_line_scope(whole_file_if_no_sel=True)
+    if y2 < y1:
+        return
+
+    seen = set()
+    kept = []
+    removed = 0
+    for y in range(y1, y2 + 1):
+        line_clean = (N10X.Editor.GetLine(y) or "").rstrip("\r\n")
+        if line_clean.strip() == "":
+            kept.append(line_clean)
+            continue
+        if line_clean in seen:
+            removed += 1
+        else:
+            seen.add(line_clean)
+            kept.append(line_clean)
+
+    if removed == 0:
+        N10X.Editor.SetStatusBarText("DeleteDuplicateLines: No duplicate lines found.")
+        return
+
+    N10X.Editor.PushUndoGroup()
+    N10X.Editor.BeginTextUpdate()
+    try:
+        _emacs_replace_line_range(y1, y2, kept)
+        new_max = max(0, N10X.Editor.GetLineCount() - 1)
+        N10X.Editor.ClearSelection()
+        _emacs_sync_vim_cursor(0, min(y1, new_max))
+    finally:
+        N10X.Editor.EndTextUpdate()
+        N10X.Editor.PopUndoGroup()
+
+    scope_str = " (selection)" if in_sel else ""
+    N10X.Editor.SetStatusBarText(f"Deleted {removed} duplicate line(s){scope_str}.")
+
+
+# ========================================================================
+# EMACS EVERYDAY EDITING MAGIC (EXPAND REGION, SWAP, BLANK LINES, CASE, OCCUR)
+# ========================================================================
+
+# --- 6. ExpandRegion & ContractRegion (Emacs expand-region) ---
+_expand_region_state = {"file": "", "stack": []}
+
+
+def _pos_le(a, b):
+    return (a[1], a[0]) <= (b[1], b[0])
+
+
+def _pos_ge(a, b):
+    return (a[1], a[0]) >= (b[1], b[0])
+
+
+def _expand_get_current_span():
+    """Returns (start_pos, end_pos_excl, cursor_pos, is_vim_mode)."""
+    vim_mod = _get_vim_mod()
+    vim_active = bool(
+        vim_mod is not None
+        and getattr(vim_mod, "g_Opts", None)
+        and vim_mod.g_Opts.vim_enabled
+        and getattr(vim_mod, "g_Mode", None) not in (
+            getattr(getattr(vim_mod, "Mode", None), "SUSPENDED", -1),
+            getattr(getattr(vim_mod, "Mode", None), "INSERT", -1),
+        )
+    )
+    if vim_active and vim_mod.in_visual_mode():
+        s, e = vim_mod._visual_bounds()
+        vmode = vim_mod.g_Mode
+        if vmode == vim_mod.Mode.VISUAL_LINE:
+            ln_end = len((N10X.Editor.GetLine(e[1]) or "").rstrip("\r\n"))
+            return (0, s[1]), (ln_end, e[1]), N10X.Editor.GetCursorPos(), True
+        ln_end = len((N10X.Editor.GetLine(e[1]) or "").rstrip("\r\n"))
+        return s, (min(ln_end, e[0] + 1), e[1]), N10X.Editor.GetCursorPos(), True
+
+    sp, ep = N10X.Editor.GetCursorSelection(cursor_index=0)
+    if sp != ep:
+        if (sp[1], sp[0]) > (ep[1], ep[0]):
+            sp, ep = ep, sp
+        return sp, ep, N10X.Editor.GetCursorPos(), vim_active
+
+    cur = N10X.Editor.GetCursorPos()
+    return cur, cur, cur, vim_active
+
+
+def _expand_apply_span(span_s, span_e, use_vim_visual, label=""):
+    vim_mod = _get_vim_mod()
+    if use_vim_visual and vim_mod is not None:
+        if span_s == span_e:
+            if vim_mod.in_visual_mode():
+                vim_mod.enter_normal_mode(pop_insert_undo=False)
+            N10X.Editor.ClearSelection()
+            vim_mod.set_cursor(span_s[0], span_s[1])
+            vim_mod.update_cursor_and_status()
+            return span_s, span_e
+        ex, ey = span_e
+        if ex > 0:
+            end_incl = (ex - 1, ey)
+        elif ey > span_s[1]:
+            ty = ey - 1
+            while ty > span_s[1] and len((N10X.Editor.GetLine(ty) or "").rstrip("\r\n")) == 0:
+                ty -= 1
+            prev_len = len((N10X.Editor.GetLine(ty) or "").rstrip("\r\n"))
+            end_incl = (max(0, prev_len - 1), ty)
+        else:
+            end_incl = span_s
+
+        end_ln_len = len((N10X.Editor.GetLine(end_incl[1]) or "").rstrip("\r\n"))
+        is_full_lines = (
+            span_s[0] == 0
+            and end_ln_len > 0
+            and (end_incl[0] + 1) >= end_ln_len
+            and (
+                end_incl[1] > span_s[1]
+                or label
+                in (
+                    "Expand: line",
+                    "Expand: card / record",
+                    "Expand: continuation rows",
+                    "Expand: comment block",
+                    "Expand: section",
+                    "Expand: block",
+                    "Expand: file",
+                )
+            )
+        )
+
+        N10X.Editor.ClearSelection()
+        vim_mod.g_Mode = vim_mod.Mode.VISUAL_LINE if is_full_lines else vim_mod.Mode.VISUAL
+        vim_mod.g_VisualAnchor = span_s
+        vim_mod.g_VisualDollar = False
+        vim_mod.g_Pending.reset()
+        vim_mod.set_cursor(end_incl[0], end_incl[1])
+        vim_mod.update_visual_selection()
+        vim_mod.update_cursor_and_status()
+        if label:
+            mode_tag = "VISUAL LINE" if is_full_lines else "VISUAL"
+            N10X.Editor.SetStatusBarText(f"-- {mode_tag} --  [{label}]")
+        if is_full_lines:
+            return (0, span_s[1]), (end_ln_len, end_incl[1])
+        return span_s, (min(end_ln_len, end_incl[0] + 1), end_incl[1])
+    else:
+        if span_s == span_e:
+            N10X.Editor.ClearSelection()
+            N10X.Editor.SetCursorPos(span_s)
+        else:
+            N10X.Editor.SetSelection(span_s, span_e, cursor_index=0)
+        if label:
+            N10X.Editor.SetStatusBarText(label)
+        return span_s, span_e
+
+
+def _is_2if_comment_or_blank(line_clean):
+    s = line_clean.lstrip(" \t")
+    return s == "" or s.startswith("#")
+
+
+def _expand_collect_candidates(anchor_pos, cur_s, cur_e):
+    """Collects all enclosing semantic spans as (start_pos, end_pos, label) around anchor_pos / (cur_s, cur_e)."""
+    line_count = N10X.Editor.GetLineCount()
+    if line_count <= 0:
+        return []
+
+    cx, cy = anchor_pos
+    cy = max(0, min(line_count - 1, cy))
+    ln = (N10X.Editor.GetLine(cy) or "").rstrip("\r\n")
+    ln_len = len(ln)
+    cands = []
+
+    def _add(s, e, label):
+        if (e[1], e[0]) > (s[1], s[0]):
+            cands.append((s, e, label))
+
+    # 1. Number under cursor (select full float/negative cleanly without splitting around '.';
+    #    do NOT steal cursor when standing on an adjacent delimiter like '(' or '"')
+    num_hit = _find_number_at_cursor(ln, min(cx, ln_len))
+    if num_hit and (cx >= ln_len or num_hit[0] <= cx < num_hit[1]):
+        _add((num_hit[0], cy), (num_hit[1], cy), "Expand: number")
+    else:
+        num_hit = None
+
+    # 2. Sub-word, identifier, and dotted/dashed token on current line
+    for rx, lbl in (
+        (r"[A-Za-z0-9]+", "Expand: word"),
+        (r"[A-Za-z0-9_]+", "Expand: identifier"),
+        (r"[A-Za-z0-9_.\-]+", "Expand: token"),
+    ):
+        for m in re.finditer(rx, ln):
+            if m.start() <= cx < m.end() or (cx >= ln_len and m.end() == ln_len):
+                if num_hit and m.start() >= num_hit[0] and m.end() <= num_hit[1] and (m.start(), m.end()) != (num_hit[0], num_hit[1]):
+                    break
+                _add((m.start(), cy), (m.end(), cy), lbl)
+                break
+
+    # 3. Enclosing quotes on current line (inner & outer)
+    for qch in ('"', "'", "`"):
+        positions = [i for i, ch in enumerate(ln) if ch == qch and (i == 0 or ln[i - 1] != "\\")]
+        for i in range(0, len(positions) - 1, 2):
+            q1, q2 = positions[i], positions[i + 1]
+            if q1 <= cx <= q2:
+                if q2 > q1 + 1:
+                    _add((q1 + 1, cy), (q2, cy), f"Expand: inside {qch}...{qch}")
+                _add((q1, cy), (q2 + 1, cy), f"Expand: {qch}...{qch}")
+                break
+
+    # 4. All enclosing balanced bracket/paren/brace levels (inner & outer)
+    open_to_close = {"(": ")", "[": "]", "{": "}"}
+    close_to_open = {v: k for k, v in open_to_close.items()}
+    search_top = max(0, cy - 200)
+    search_bot = min(line_count - 1, cy + 200)
+
+    unmatched_opens = []
+    close_counts = {")": 0, "]": 0, "}": 0}
+    sx, sy = cur_s
+    for y in range(sy, search_top - 1, -1):
+        line_y = (N10X.Editor.GetLine(y) or "").rstrip("\r\n")
+        x_end = min(len(line_y) - 1, sx - 1) if y == sy else len(line_y) - 1
+        if y == sy and sx < len(line_y) and line_y[sx] in open_to_close and cur_s == cur_e:
+            unmatched_opens.append((sx, y, line_y[sx]))
+        for x in range(x_end, -1, -1):
+            ch = line_y[x]
+            if ch in close_to_open:
+                close_counts[ch] += 1
+            elif ch in open_to_close:
+                cc = open_to_close[ch]
+                if close_counts[cc] > 0:
+                    close_counts[cc] -= 1
+                else:
+                    unmatched_opens.append((x, y, ch))
+
+    for ox, oy, och in unmatched_opens:
+        cch = open_to_close[och]
+        depth = 1
+        found_close = None
+        for y in range(oy, search_bot + 1):
+            line_y = (N10X.Editor.GetLine(y) or "").rstrip("\r\n")
+            x_start = ox + 1 if y == oy else 0
+            for x in range(x_start, len(line_y)):
+                ch = line_y[x]
+                if ch == och:
+                    depth += 1
+                elif ch == cch:
+                    depth -= 1
+                    if depth == 0:
+                        found_close = (x, y)
+                        break
+            if found_close is not None:
+                break
+        if found_close is not None:
+            fx, fy = found_close
+            _add((ox + 1, oy), (fx, fy), f"Expand: inside {och}...{cch}")
+            _add((ox, oy), (fx + 1, fy), f"Expand: {och}...{cch}")
+
+    # 5. Trimmed current line & full current line
+    if ln.strip():
+        lead = len(ln) - len(ln.lstrip(" \t"))
+        trail = len(ln.rstrip(" \t"))
+        _add((lead, cy), (trail, cy), "Expand: line content")
+    if ln_len > 0:
+        _add((0, cy), (ln_len, cy), "Expand: line")
+
+    # 6. .2if / Indented-Record Card (unindented keyword header + indented continuation rows)
+    if not _is_2if_comment_or_blank(ln):
+        hdr_y = cy
+        while hdr_y > 0:
+            cur_hdr_ln = (N10X.Editor.GetLine(hdr_y) or "").rstrip("\r\n")
+            if cur_hdr_ln and cur_hdr_ln[0] in (" ", "\t"):
+                above_ln = (N10X.Editor.GetLine(hdr_y - 1) or "").rstrip("\r\n")
+                if _is_2if_comment_or_blank(above_ln):
+                    break
+                hdr_y -= 1
+            else:
+                break
+
+        hdr_ln = (N10X.Editor.GetLine(hdr_y) or "").rstrip("\r\n")
+        if hdr_ln and hdr_ln[0] not in (" ", "\t", "#"):
+            card_end_y = hdr_y
+            while card_end_y + 1 < line_count:
+                nxt_ln = (N10X.Editor.GetLine(card_end_y + 1) or "").rstrip("\r\n")
+                if not _is_2if_comment_or_blank(nxt_ln) and nxt_ln[0] in (" ", "\t"):
+                    card_end_y += 1
+                else:
+                    break
+            if card_end_y > hdr_y:
+                end_card_len = len((N10X.Editor.GetLine(card_end_y) or "").rstrip("\r\n"))
+                if cy > hdr_y and card_end_y > hdr_y + 1:
+                    _add((0, hdr_y + 1), (end_card_len, card_end_y), "Expand: continuation rows")
+                _add((0, hdr_y), (end_card_len, card_end_y), "Expand: card / record")
+
+        # 7. Section bounded by blank lines OR '#' comment/separator lines
+        s1 = cy
+        while s1 > 0 and not _is_2if_comment_or_blank((N10X.Editor.GetLine(s1 - 1) or "").rstrip("\r\n")):
+            s1 -= 1
+        s2 = cy
+        while s2 < line_count - 1 and not _is_2if_comment_or_blank((N10X.Editor.GetLine(s2 + 1) or "").rstrip("\r\n")):
+            s2 += 1
+        s2_len = len((N10X.Editor.GetLine(s2) or "").rstrip("\r\n"))
+        _add((0, s1), (s2_len, s2), "Expand: section")
+    elif ln.lstrip(" \t").startswith("#"):
+        # Contiguous '#' comment block (e.g. commented-out .2if card or header banner)
+        c1 = cy
+        while c1 > 0 and (N10X.Editor.GetLine(c1 - 1) or "").rstrip("\r\n").lstrip(" \t").startswith("#"):
+            c1 -= 1
+        c2 = cy
+        while c2 < line_count - 1 and (N10X.Editor.GetLine(c2 + 1) or "").rstrip("\r\n").lstrip(" \t").startswith("#"):
+            c2 += 1
+        if c2 > c1:
+            c2_len = len((N10X.Editor.GetLine(c2) or "").rstrip("\r\n"))
+            _add((0, c1), (c2_len, c2), "Expand: comment block")
+
+    # 8. Contiguous non-empty block / paragraph (bounded only by empty lines)
+    if ln.strip():
+        p1 = cy
+        while p1 > 0 and (N10X.Editor.GetLine(p1 - 1) or "").strip():
+            p1 -= 1
+        p2 = cy
+        while p2 < line_count - 1 and (N10X.Editor.GetLine(p2 + 1) or "").strip():
+            p2 += 1
+        p2_len = len((N10X.Editor.GetLine(p2) or "").rstrip("\r\n"))
+        _add((0, p1), (p2_len, p2), "Expand: block")
+
+    # 9. Entire file
+    last_y = line_count - 1
+    while last_y > 0 and len((N10X.Editor.GetLine(last_y) or "").rstrip("\r\n")) == 0:
+        last_y -= 1
+    last_len = len((N10X.Editor.GetLine(last_y) or "").rstrip("\r\n"))
+    _add((0, 0), (last_len, last_y), "Expand: file")
+
+    return cands
+
+
+def _span_size_key(item):
+    s, e = item[0], item[1]
+    dy = e[1] - s[1]
+    if dy == 0:
+        return (0, e[0] - s[0])
+    total = 0
+    for y in range(s[1], e[1] + 1):
+        ln_len = len((N10X.Editor.GetLine(y) or "").rstrip("\r\n"))
+        c1 = s[0] if y == s[1] else 0
+        c2 = e[0] if y == e[1] else ln_len
+        total += max(0, c2 - c1) + 1
+    return (dy, total)
+
+
+def ExpandSelection():
+    """
+    Emacs expand-region (named ExpandSelection to avoid colliding with 10x's built-in
+    C++ ExpandRegion code-folding command; ExpandRegion is also intercepted & aliased):
+    Progressively expands the selection semantically:
+    number/word -> identifier -> inside quotes/brackets -> including delimiters ->
+    row content -> full row -> .2if card/record -> section -> block -> entire file.
+    Use ContractSelection() / ContractRegion() to shrink back one step.
+    """
+    if N10X.Editor.GetLineCount() <= 0:
+        return
+
+    cur_s, cur_e, cursor_pos, use_vim = _expand_get_current_span()
+    cur_file = N10X.Editor.GetCurrentFilename() or ""
+
+    stack = _expand_region_state["stack"]
+    if _expand_region_state["file"] != cur_file or not stack or stack[-1] != (cur_s, cur_e):
+        _expand_region_state["file"] = cur_file
+        _expand_region_state["stack"] = [(cur_s, cur_e)]
+        anchor = cursor_pos if cur_s == cur_e else cur_s
+    else:
+        anchor = stack[0][0]
+
+    cands = _expand_collect_candidates(anchor, cur_s, cur_e)
+    enclosing = []
+    seen_spans = set()
+    for cs, ce, lbl in cands:
+        if (cs, ce) in seen_spans:
+            continue
+        if _pos_le(cs, cur_s) and _pos_ge(ce, cur_e) and (cs, ce) != (cur_s, cur_e):
+            seen_spans.add((cs, ce))
+            enclosing.append((cs, ce, lbl))
+
+    if not enclosing:
+        N10X.Editor.SetStatusBarText("ExpandSelection: Already at full file.")
+        return
+
+    enclosing.sort(key=_span_size_key)
+    nxt_s, nxt_e, nxt_lbl = enclosing[0]
+    actual_s, actual_e = _expand_apply_span(nxt_s, nxt_e, use_vim, label=nxt_lbl)
+    _expand_region_state["stack"].append((actual_s, actual_e))
+
+
+def ContractSelection():
+    """Shrinks the selection back one step in ExpandSelection / ExpandRegion history."""
+    if N10X.Editor.GetLineCount() <= 0:
+        return
+
+    cur_s, cur_e, _, use_vim = _expand_get_current_span()
+    cur_file = N10X.Editor.GetCurrentFilename() or ""
+    stack = _expand_region_state["stack"]
+
+    if _expand_region_state["file"] != cur_file or len(stack) < 2 or stack[-1] != (cur_s, cur_e):
+        N10X.Editor.SetStatusBarText("ContractSelection: Nothing to contract.")
+        return
+
+    stack.pop()
+    prev = stack[-1]
+    lbl = "" if prev[0] == prev[1] else "Contract selection"
+    _expand_apply_span(prev[0], prev[1], use_vim, label=lbl)
+
+
+def ExpandRegion():
+    ExpandSelection()
+
+
+def ContractRegion():
+    ContractSelection()
+
+
+# --- 7. SwapSelections & RotateSelections (Emacs transpose-regions) ---
+def _token_span_at_col(ln, cx):
+    """Finds a number, identifier/token, or non-whitespace chunk at column `cx` on `ln`."""
+    ln_len = len(ln)
+    hit = _find_number_at_cursor(ln, cx)
+    if hit and (cx >= ln_len or hit[0] <= cx < hit[1]):
+        return (hit[0], hit[1])
+    for rx in (r"[A-Za-z0-9_.\-]+", r"\S+"):
+        for m in re.finditer(rx, ln):
+            if m.start() <= cx < m.end():
+                return (m.start(), m.end())
+        for m in re.finditer(rx, ln):
+            if m.start() <= cx <= m.end():
+                return (m.start(), m.end())
+    if hit:
+        return (hit[0], hit[1])
+    return None
+
+
+def _collect_multi_regions_for_swap():
+    """
+    Collects >= 2 non-overlapping regions across active multi-cursors, Vim Visual-Block
+    (`<C-v>`), or native 10x rectangular selection.
+    If a cursor has no selection, grabs the number, identifier, or non-space token under it.
+    Returns list of (cursor_idx, start_pos, end_pos, text, is_single_line) sorted in reading order.
+    """
+    line_count = N10X.Editor.GetLineCount()
+    if line_count <= 0:
+        return []
+
+    vim_mod = _get_vim_mod()
+    if vim_mod is not None and getattr(vim_mod, "in_visual_mode", lambda: False)():
+        if vim_mod.g_Mode == vim_mod.Mode.VISUAL_BLOCK:
+            s, e = vim_mod._visual_bounds()
+            dollar = getattr(vim_mod, "g_VisualDollar", False)
+            vim_mod.enter_normal_mode(pop_insert_undo=False)
+            N10X.Editor.ClearSelection()
+            block_regions = []
+            for y in range(max(0, s[1]), min(line_count - 1, e[1]) + 1):
+                ln = (N10X.Editor.GetLine(y) or "").rstrip("\r\n")
+                c1 = min(s[0], len(ln))
+                c2 = len(ln) if dollar else min(len(ln), e[0] + 1)
+                if c2 > c1:
+                    block_regions.append((-1, (c1, y), (c2, y), ln[c1:c2], True))
+            return block_regions if len(block_regions) >= 2 else []
+        return []
+
+    rect_sel = getattr(getattr(N10X.Editor, "buf", None), "rect_select", None)
+    if rect_sel is not None and N10X.Editor.GetCursorCount() < 2:
+        (sx, sy), (ex, ey) = rect_sel
+        x1, x2 = min(sx, ex), max(sx, ex)
+        rect_regions = []
+        for y in range(max(0, min(sy, ey)), min(line_count - 1, max(sy, ey)) + 1):
+            ln = (N10X.Editor.GetLine(y) or "").rstrip("\r\n")
+            c1, c2 = min(x1, len(ln)), min(x2, len(ln))
+            if c2 > c1:
+                rect_regions.append((-1, (c1, y), (c2, y), ln[c1:c2], True))
+        return rect_regions if len(rect_regions) >= 2 else []
+
+    cursor_cnt = N10X.Editor.GetCursorCount()
+    if cursor_cnt < 2:
+        return []
+
+    raw_regions = []
+    for idx in range(cursor_cnt):
+        sp, ep = N10X.Editor.GetCursorSelection(cursor_index=idx)
+        if sp != ep:
+            if (sp[1], sp[0]) > (ep[1], ep[0]):
+                sp, ep = ep, sp
+            raw_regions.append((idx, sp, ep))
+        else:
+            cx, cy = N10X.Editor.GetCursorPos(idx)
+            if not (0 <= cy < line_count):
+                continue
+            ln = (N10X.Editor.GetLine(cy) or "").rstrip("\r\n")
+            tspan = _token_span_at_col(ln, cx)
+            if tspan is not None:
+                raw_regions.append((idx, (tspan[0], cy), (tspan[1], cy)))
+
+    if len(raw_regions) < 2:
+        return []
+
+    raw_regions.sort(key=lambda r: (r[1][1], r[1][0]))
+
+    # Ensure strictly non-overlapping
+    for i in range(len(raw_regions) - 1):
+        if (raw_regions[i][2][1], raw_regions[i][2][0]) > (raw_regions[i + 1][1][1], raw_regions[i + 1][1][0]):
+            return []
+
+    # Extract text for each region
+    results = []
+    for idx, sp, ep in raw_regions:
+        if sp[1] == ep[1]:
+            ln = (N10X.Editor.GetLine(sp[1]) or "").rstrip("\r\n")
+            txt = ln[sp[0] : ep[0]]
+            results.append((idx, sp, ep, txt, True))
+        else:
+            parts = []
+            for y in range(sp[1], ep[1] + 1):
+                ln = (N10X.Editor.GetLine(y) or "").rstrip("\r\n")
+                c1 = sp[0] if y == sp[1] else 0
+                c2 = ep[0] if y == ep[1] else len(ln)
+                parts.append(ln[c1:c2])
+            results.append((idx, sp, ep, "\n".join(parts), False))
+    return results
+
+
+def _apply_region_permutation(regions, new_texts, label):
+    all_single = all(r[4] for r in regions) and all("\n" not in t for t in new_texts)
+
+    N10X.Editor.PushUndoGroup()
+    N10X.Editor.BeginTextUpdate()
+    try:
+        if all_single:
+            by_line = {}
+            for (cidx, sp, ep, _, _), ntxt in zip(regions, new_texts):
+                by_line.setdefault(sp[1], []).append((cidx, sp[0], ep[0], ntxt))
+
+            updated_sels = []
+            for y in sorted(by_line.keys()):
+                raw = N10X.Editor.GetLine(y)
+                line_clean = raw.rstrip("\r\n")
+                eol = raw[len(line_clean):]
+                items = sorted(by_line[y], key=lambda it: it[1])
+                # Compute new selection bounds left-to-right
+                shift = 0
+                for cidx, s_col, e_col, ntxt in items:
+                    ns = s_col + shift
+                    ne = ns + len(ntxt)
+                    updated_sels.append((cidx, (ns, y), (ne, y)))
+                    shift += len(ntxt) - (e_col - s_col)
+                # Apply edits right-to-left
+                updated = line_clean
+                for _, s_col, e_col, ntxt in reversed(items):
+                    updated = updated[:s_col] + ntxt + updated[e_col:]
+                N10X.Editor.SetLine(y, updated + eol)
+
+            if all(r[0] < 0 for r in regions):
+                N10X.Editor.ClearSelection()
+                _emacs_sync_vim_cursor(regions[0][1][0], regions[0][1][1])
+            else:
+                cur_cnt = N10X.Editor.GetCursorCount()
+                for cidx, ns, ne in updated_sels:
+                    if 0 <= cidx < cur_cnt:
+                        N10X.Editor.SetSelection(ns, ne, cursor_index=cidx)
+        else:
+            # Multi-line regions: compute flat offsets in '\n'-joined buffer text
+            line_count = N10X.Editor.GetLineCount()
+            lines = [(N10X.Editor.GetLine(y) or "").rstrip("\r\n") for y in range(line_count)]
+            line_offsets = []
+            off = 0
+            for ln in lines:
+                line_offsets.append(off)
+                off += len(ln) + 1
+            full_txt = "\n".join(lines)
+
+            repls = []
+            for (_, sp, ep, _, _), ntxt in zip(regions, new_texts):
+                a = line_offsets[sp[1]] + sp[0]
+                b = line_offsets[ep[1]] + ep[0]
+                repls.append((a, b, ntxt))
+
+            for a, b, ntxt in sorted(repls, key=lambda it: it[0], reverse=True):
+                full_txt = full_txt[:a] + ntxt + full_txt[b:]
+
+            _emacs_replace_line_range(0, line_count - 1, full_txt.split("\n"))
+            N10X.Editor.ClearSelection()
+            new_max = max(0, N10X.Editor.GetLineCount() - 1)
+            _emacs_sync_vim_cursor(regions[0][1][0], min(regions[0][1][1], new_max))
+    finally:
+        N10X.Editor.EndTextUpdate()
+        N10X.Editor.PopUndoGroup()
+
+    N10X.Editor.SetStatusBarText(f"{label} {len(regions)} selections.")
+
+
+def SwapSelections():
+    """
+    Emacs transpose-regions:
+    Swaps 2 multi-cursor selections (or reverses 3+ selections). If cursors have no
+    selection, automatically swaps the numbers/identifiers under each cursor.
+    """
+    if N10X.Editor.GetLineCount() <= 0:
+        return
+    regions = _collect_multi_regions_for_swap()
+    if len(regions) < 2:
+        N10X.Editor.SetStatusBarText("SwapSelections: Place 2+ cursors or selections first.")
+        return
+    texts = [r[3] for r in regions]
+    _apply_region_permutation(regions, list(reversed(texts)), "Swapped")
+
+
+def RotateSelections():
+    """
+    Cyclically rotates 2+ multi-cursor selections (A, B, C -> C, A, B).
+    """
+    if N10X.Editor.GetLineCount() <= 0:
+        return
+    regions = _collect_multi_regions_for_swap()
+    if len(regions) < 2:
+        N10X.Editor.SetStatusBarText("RotateSelections: Place 2+ cursors or selections first.")
+        return
+    texts = [r[3] for r in regions]
+    rotated = [texts[-1]] + texts[:-1]
+    _apply_region_permutation(regions, rotated, "Rotated")
+
+
+# --- 8. DeleteBlankLines (Emacs C-x C-o) ---
+def DeleteBlankLines():
+    """
+    Emacs C-x C-o (delete-blank-lines):
+    - On a run of 2+ blank lines: collapses them to 1 single empty line.
+    - On an isolated single blank line: deletes that blank line.
+    - On a non-blank line: deletes all blank lines immediately following it.
+    """
+    line_count = N10X.Editor.GetLineCount()
+    if line_count <= 0:
+        return
+
+    vim_mod = _get_vim_mod()
+    if vim_mod is not None and getattr(vim_mod, "in_visual_mode", lambda: False)():
+        vim_mod.enter_normal_mode(pop_insert_undo=False)
+        N10X.Editor.ClearSelection()
+
+    cx, cy = N10X.Editor.GetCursorPos()
+    cy = max(0, min(line_count - 1, cy))
+
+    def _is_blank(y):
+        return (N10X.Editor.GetLine(y) or "").strip() == ""
+
+    # Check no-op conditions BEFORE opening an undo group
+    if not _is_blank(cy) and (cy + 1 >= line_count or not _is_blank(cy + 1)):
+        N10X.Editor.SetStatusBarText("DeleteBlankLines: No blank lines to delete.")
+        return
+    if line_count == 1 and (N10X.Editor.GetLine(0) or "").rstrip("\r\n") == "":
+        N10X.Editor.SetStatusBarText("DeleteBlankLines: No blank lines to delete.")
+        return
+
+    status_msg = ""
+    N10X.Editor.PushUndoGroup()
+    N10X.Editor.BeginTextUpdate()
+    try:
+        if _is_blank(cy):
+            b1 = cy
+            while b1 > 0 and _is_blank(b1 - 1):
+                b1 -= 1
+            b2 = cy
+            while b2 < line_count - 1 and _is_blank(b2 + 1):
+                b2 += 1
+            if b2 > b1:
+                _emacs_replace_line_range(b1, b2, [""])
+                _emacs_sync_vim_cursor(0, b1)
+                status_msg = f"DeleteBlankLines: Collapsed {b2 - b1 + 1} blank lines to 1."
+            else:
+                _emacs_replace_line_range(b1, b1, [])
+                _emacs_sync_vim_cursor(0, min(b1, max(0, N10X.Editor.GetLineCount() - 1)))
+                status_msg = "DeleteBlankLines: Deleted isolated blank line."
+        else:
+            b1 = cy + 1
+            b2 = b1
+            while b2 < line_count - 1 and _is_blank(b2 + 1):
+                b2 += 1
+            _emacs_replace_line_range(b1, b2, [])
+            _emacs_sync_vim_cursor(cx, min(cy, max(0, N10X.Editor.GetLineCount() - 1)))
+            status_msg = f"DeleteBlankLines: Deleted {b2 - b1 + 1} following blank line(s)."
+    finally:
+        N10X.Editor.EndTextUpdate()
+        N10X.Editor.PopUndoGroup()
+
+    if status_msg:
+        N10X.Editor.SetStatusBarText(status_msg)
+
+
+# --- 9. CycleCase (Emacs string-inflection) ---
+RE_CASE_TOKEN = re.compile(r"_*[A-Za-z][A-Za-z0-9_\-]*")
+
+
+def _split_identifier_words(tok):
+    """Splits snake_case, camelCase, PascalCase, SCREAMING_SNAKE, kebab-case into words."""
+    chunks = [c for c in re.split(r"[_\-]+", tok) if c]
+    words = []
+    for ch in chunks:
+        # Split camelCase / acronym boundaries: 'HTTPServer2' -> ['HTTP', 'Server', '2']
+        sub = re.findall(r"[A-Z]+(?=[A-Z][a-z]|\d|$)|[A-Z]?[a-z]+|\d+", ch)
+        if sub:
+            words.extend(sub)
+        else:
+            words.append(ch)
+    return words
+
+
+def _cycle_identifier_case(tok):
+    lead_u = len(tok) - len(tok.lstrip("_"))
+    trail_u = len(tok) - len(tok.rstrip("_"))
+    prefix = "_" * lead_u
+    suffix = "_" * trail_u if trail_u < len(tok) else ""
+    core = tok[lead_u : len(tok) - trail_u] if trail_u > 0 else tok[lead_u:]
+    if not core:
+        return tok
+
+    words = _split_identifier_words(core)
+    if not words:
+        return tok
+
+    if len(words) == 1:
+        w = words[0]
+        if w.islower():
+            cycled = w.capitalize()
+        elif w.isupper():
+            cycled = w.lower()
+        else:
+            cycled = w.upper()
+        return prefix + cycled + suffix
+
+    low_words = [w.lower() for w in words]
+    snake = "_".join(low_words)
+    camel = low_words[0] + "".join(w.capitalize() for w in low_words[1:])
+    pascal = "".join(w.capitalize() for w in low_words)
+    scream = "_".join(w.upper() for w in low_words)
+    kebab = "-".join(low_words)
+
+    ring = [snake, camel, pascal, scream, kebab]
+    if core in ring:
+        return prefix + ring[(ring.index(core) + 1) % len(ring)] + suffix
+
+    # Best-guess current style for mixed/irregular input
+    if "_" in core and core.isupper():
+        cycled = kebab
+    elif "-" in core:
+        cycled = snake
+    elif "_" in core:
+        cycled = camel
+    elif core[0].islower() and any(c.isupper() for c in core):
+        cycled = pascal
+    elif core[0].isupper() and any(c.islower() for c in core):
+        cycled = scream
+    else:
+        cycled = snake
+    return prefix + cycled + suffix
+
+
+def _map_col_after_case_edits(col, line_mappings, clamp_inside=False):
+    """
+    Maps an original column `col` through `line_mappings` = [(s_col, e_col, new_s, new_e), ...]
+    sorted left-to-right. When `clamp_inside=True`, keeps a 0-width cursor inside its shrunk token.
+    """
+    delta = 0
+    for s_col, e_col, new_s, new_e in line_mappings:
+        if col < s_col:
+            return max(0, col + delta)
+        if s_col <= col <= e_col:
+            if clamp_inside:
+                last_char = max(new_s, new_e - 1)
+                return min(new_s + (col - s_col), last_char)
+            if col == s_col:
+                return new_s
+            if col == e_col:
+                return new_e
+            return min(new_e, new_s + (col - s_col))
+        delta += (new_e - new_s) - (e_col - s_col)
+    return max(0, col + delta)
+
+
+def CycleCase():
+    """
+    Emacs string-inflection:
+    Cycles identifiers under selection (or under active cursor(s)) through:
+    snake_case -> camelCase -> PascalCase -> SCREAMING_SNAKE -> kebab-case
+    (Single words cycle lower -> Title -> UPPER -> lower; leading/trailing `_` are preserved.)
+    """
+    line_count = N10X.Editor.GetLineCount()
+    if line_count <= 0:
+        return
+
+    targets_by_line = {}  # y -> dict[(s_col, e_col)] = (s_col, e_col, tok)
+    sel_ranges_with_idx = []
+    zero_cursors = []
+    used_vim_visual = False
+    used_rect = False
+    vim_mod = _get_vim_mod()
+
+    def _scan_slice(y, c1, c2):
+        ln = (N10X.Editor.GetLine(y) or "").rstrip("\r\n")
+        c1 = max(0, min(len(ln), c1))
+        c2 = max(c1, min(len(ln), c2))
+        if c2 <= c1:
+            return
+        sub = ln[c1:c2]
+        if RE_CASE_TOKEN.fullmatch(sub):
+            targets_by_line.setdefault(y, {})[(c1, c2)] = (c1, c2, sub)
+            return
+        for m in RE_CASE_TOKEN.finditer(sub):
+            targets_by_line.setdefault(y, {})[(c1 + m.start(), c1 + m.end())] = (
+                c1 + m.start(),
+                c1 + m.end(),
+                m.group(0),
+            )
+
+    if vim_mod is not None and getattr(vim_mod, "in_visual_mode", lambda: False)():
+        used_vim_visual = True
+        s, e = vim_mod._visual_bounds()
+        vmode = vim_mod.g_Mode
+        dollar = getattr(vim_mod, "g_VisualDollar", False)
+        vim_mod.enter_normal_mode(pop_insert_undo=False)
+        for y in range(max(0, s[1]), min(line_count - 1, e[1]) + 1):
+            ln = (N10X.Editor.GetLine(y) or "").rstrip("\r\n")
+            if vmode == vim_mod.Mode.VISUAL_BLOCK:
+                c1, c2 = min(s[0], len(ln)), (len(ln) if dollar else min(len(ln), e[0] + 1))
+            elif vmode == vim_mod.Mode.VISUAL_LINE:
+                c1, c2 = 0, len(ln)
+            else:
+                c1 = s[0] if y == s[1] else 0
+                c2 = min(len(ln), e[0] + 1) if y == e[1] else len(ln)
+            _scan_slice(y, c1, c2)
+    else:
+        rect_sel = getattr(getattr(N10X.Editor, "buf", None), "rect_select", None)
+        if rect_sel is not None:
+            used_rect = True
+            (sx, sy), (ex, ey) = rect_sel
+            x1, x2 = min(sx, ex), max(sx, ex)
+            for y in range(max(0, min(sy, ey)), min(line_count - 1, max(sy, ey)) + 1):
+                _scan_slice(y, x1, x2)
+        else:
+            cursor_cnt = max(1, N10X.Editor.GetCursorCount())
+            for idx in range(cursor_cnt):
+                sp, ep = N10X.Editor.GetCursorSelection(cursor_index=idx)
+                if sp != ep:
+                    if (sp[1], sp[0]) > (ep[1], ep[0]):
+                        sp, ep = ep, sp
+                    sel_ranges_with_idx.append((idx, sp, ep))
+            if sel_ranges_with_idx:
+                for _, sp, ep in sel_ranges_with_idx:
+                    sy, ey = sp[1], ep[1]
+                    eff_ey = (ey - 1) if (ey > sy and ep[0] == 0) else ey
+                    for y in range(max(0, sy), min(line_count - 1, eff_ey) + 1):
+                        ln = (N10X.Editor.GetLine(y) or "").rstrip("\r\n")
+                        c1 = sp[0] if y == sy else 0
+                        c2 = ep[0] if (y == ey and not (ey > sy and ep[0] == 0)) else len(ln)
+                        _scan_slice(y, c1, c2)
+            else:
+                for idx in range(cursor_cnt):
+                    cx, cy = N10X.Editor.GetCursorPos(idx)
+                    zero_cursors.append((idx, cx, cy))
+                    if not (0 <= cy < line_count):
+                        continue
+                    ln = (N10X.Editor.GetLine(cy) or "").rstrip("\r\n")
+                    matched = None
+                    for m in RE_CASE_TOKEN.finditer(ln):
+                        if m.start() <= cx < m.end():
+                            matched = m
+                            break
+                    if matched is None:
+                        for m in RE_CASE_TOKEN.finditer(ln):
+                            if m.start() <= cx <= m.end():
+                                matched = m
+                                break
+                    if matched is not None:
+                        targets_by_line.setdefault(cy, {})[(matched.start(), matched.end())] = (
+                            matched.start(),
+                            matched.end(),
+                            matched.group(0),
+                        )
+
+    if not targets_by_line:
+        N10X.Editor.SetStatusBarText("CycleCase: No identifier found under cursor or selection.")
+        return
+
+    changed = 0
+    mappings_by_line = {}  # y -> [(s_col, e_col, new_s, new_e), ...]
+
+    N10X.Editor.PushUndoGroup()
+    N10X.Editor.BeginTextUpdate()
+    try:
+        for y in sorted(targets_by_line.keys()):
+            raw = N10X.Editor.GetLine(y)
+            line_clean = raw.rstrip("\r\n")
+            eol = raw[len(line_clean):]
+            items = sorted(targets_by_line[y].values(), key=lambda it: it[0])
+
+            line_map = []
+            shift = 0
+            new_tokens = []
+            for s_col, e_col, tok in items:
+                new_tok = _cycle_identifier_case(tok)
+                new_s = s_col + shift
+                new_e = new_s + len(new_tok)
+                line_map.append((s_col, e_col, new_s, new_e))
+                new_tokens.append((s_col, e_col, tok, new_tok))
+                shift += len(new_tok) - (e_col - s_col)
+            mappings_by_line[y] = line_map
+
+            updated = line_clean
+            for s_col, e_col, tok, new_tok in reversed(new_tokens):
+                if new_tok != tok:
+                    updated = updated[:s_col] + new_tok + updated[e_col:]
+                    changed += 1
+            if updated != line_clean:
+                N10X.Editor.SetLine(y, updated + eol)
+
+        if not used_vim_visual and not used_rect and not getattr(N10X, "_vim_ex_temp_rect", False):
+            cur_cnt = N10X.Editor.GetCursorCount()
+            if sel_ranges_with_idx:
+                for idx, sp, ep in sel_ranges_with_idx:
+                    if idx >= cur_cnt:
+                        continue
+                    ns_x = _map_col_after_case_edits(sp[0], mappings_by_line.get(sp[1], []), clamp_inside=False)
+                    ne_x = (
+                        _map_col_after_case_edits(ep[0], mappings_by_line.get(ep[1], []), clamp_inside=False)
+                        if not (ep[1] > sp[1] and ep[0] == 0)
+                        else 0
+                    )
+                    N10X.Editor.SetSelection((ns_x, sp[1]), (ne_x, ep[1]), cursor_index=idx)
+            elif zero_cursors:
+                if len(zero_cursors) == 1:
+                    _, cx, cy = zero_cursors[0]
+                    new_cx = _map_col_after_case_edits(cx, mappings_by_line.get(cy, []), clamp_inside=True)
+                    _emacs_sync_vim_cursor(new_cx, cy)
+                else:
+                    for idx, cx, cy in zero_cursors:
+                        if idx < cur_cnt:
+                            new_cx = _map_col_after_case_edits(cx, mappings_by_line.get(cy, []), clamp_inside=True)
+                            N10X.Editor.SetSelection((new_cx, cy), (new_cx, cy), cursor_index=idx)
+        elif used_vim_visual:
+            cx, cy = N10X.Editor.GetCursorPos()
+            ln_len = len((N10X.Editor.GetLine(cy) or "").rstrip("\r\n"))
+            _emacs_sync_vim_cursor(min(cx, max(0, ln_len - 1)), cy)
+    finally:
+        N10X.Editor.EndTextUpdate()
+        N10X.Editor.PopUndoGroup()
+
+    N10X.Editor.SetStatusBarText(f"CycleCase: transformed {changed} identifier(s).")
+
+
+# --- 10. Occur (Emacs M-x occur) ---
+def _occur_match_line(rx, pattern, line_clean):
+    if line_clean == "" and "$" not in pattern:
+        return None
+    return rx.search(line_clean)
+
+
+def _execute_occur(pattern):
+    rx = _compile_smartcase_regex(pattern)
+    if rx is None:
+        N10X.Editor.SetStatusBarText(f"Occur: Invalid regex '{pattern}'.")
+        return
+
+    filename = N10X.Editor.GetCurrentFilename() or ""
+    line_count = N10X.Editor.GetLineCount()
+    matches = []
+
+    for y in range(line_count):
+        line_clean = (N10X.Editor.GetLine(y) or "").rstrip("\r\n")
+        m = _occur_match_line(rx, pattern, line_clean)
+        if m:
+            preview = line_clean.strip()
+            if len(preview) > 72:
+                preview = preview[:69] + "..."
+            matches.append((f"L{y + 1}: {preview}", filename, y, m.start()))
+
+    if not matches:
+        N10X.Editor.SetStatusBarText(f"Occur: 0 matches for '{pattern}'.")
+        return
+
+    def _on_filter(filter_text):
+        terms = [t.lower() for t in (filter_text or "").split() if t]
+        if not terms:
+            filtered = matches
+        else:
+            filtered = [item for item in matches if all(t in item[0].lower() for t in terms)]
+        N10X.Editor.SetFindSymbolPanelSymbols(filtered)
+
+    N10X.Editor.ShowFindSymbolPanel(_on_filter)
+    N10X.Editor.SetStatusBarText(f"Occur: {len(matches)} matching line(s) for '{pattern}'.")
+
+
+def Occur(pattern=None):
+    """
+    Emacs M-x occur:
+    Prompts for a smartcase regex (with live match count) and opens 10x's fuzzy
+    jump panel listing every matching line in the current file in context.
+    """
+    if N10X.Editor.GetLineCount() <= 0:
+        return
+
+    if pattern is not None and str(pattern) != "":
+        _execute_occur(str(pattern))
+        return
+
+    line_count = N10X.Editor.GetLineCount()
+    snapshot = [(N10X.Editor.GetLine(y) or "").rstrip("\r\n") for y in range(line_count)]
+
+    def _live_hint(txt):
+        if not txt:
+            return f"regex over {line_count} lines | Enter: open jump list | Esc"
+        rx = _compile_smartcase_regex(txt)
+        if rx is None:
+            return "invalid regex..."
+        hits = sum(1 for ln in snapshot if _occur_match_line(rx, txt, ln))
+        return f"{hits}/{line_count} lines match | Enter: show list | Esc"
+
+    _open_status_prompt(
+        label="Occur",
+        hint="Enter regex, Esc to cancel",
+        on_submit=_execute_occur,
+        allow_empty=False,
+        cancel_label="Occur",
+        hint_fn=_live_hint,
+    )
+
+
+N10X._user_commands["SortByColumn"] = SortByColumn
+N10X._user_commands["RectangleNumberLines"] = RectangleNumberLines
+N10X._user_commands["InlineCalc"] = InlineCalc
+N10X._user_commands["KeepLines"] = KeepLines
+N10X._user_commands["FlushLines"] = FlushLines
+N10X._user_commands["DeleteDuplicateLines"] = DeleteDuplicateLines
+N10X._user_commands["ExpandSelection"] = ExpandSelection
+N10X._user_commands["ContractSelection"] = ContractSelection
+N10X._user_commands["ExpandRegion"] = ExpandRegion
+N10X._user_commands["ContractRegion"] = ContractRegion
+N10X._user_commands["SwapSelections"] = SwapSelections
+N10X._user_commands["RotateSelections"] = RotateSelections
+N10X._user_commands["DeleteBlankLines"] = DeleteBlankLines
+N10X._user_commands["CycleCase"] = CycleCase
+N10X._user_commands["Occur"] = Occur

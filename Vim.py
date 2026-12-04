@@ -79,10 +79,20 @@ class RegType:
 
 
 # Import user overrides after Key and UserHandledResult are defined
+import importlib as _vim_importlib
 try:
-    import VimUser
+    if "VimUser" in sys.modules:
+        VimUser = _vim_importlib.reload(sys.modules["VimUser"])
+    else:
+        import VimUser
 except Exception:
     VimUser = None
+
+
+def _get_vim_user():
+    if VimUser is None:
+        return None
+    return getattr(N10X, "_vim_user_runtime", None) or sys.modules.get("VimUser", VimUser)
 
 
 # ========================================================================
@@ -2034,7 +2044,7 @@ def apply_operator_span(
                 N10X.Editor.SetSelection((0, y1), (0, y2 + 1))
             else:
                 N10X.Editor.SetSelection((0, y1), (get_line_len(y2), y2))
-            custom_mod = sys.modules.get("CustomUtils")
+            custom_mod = getattr(N10X, "_custom_utils_runtime", None) or sys.modules.get("CustomUtils")
             handled = False
             if custom_mod is not None and hasattr(custom_mod, "OnInterceptCommand"):
                 handled = bool(custom_mod.OnInterceptCommand("ToggleComment"))
@@ -2431,7 +2441,7 @@ g_Cmdline = CommandlineContext()
 # MODE TRANSITIONS & VISUAL SELECTION SYNC
 # ========================================================================
 def in_visual_mode() -> bool:
-    return g_Mode in (Mode.VISUAL, Mode.VISUAL_LINE, Mode.VISUAL_BLOCK)
+    return bool(g_Opts.vim_enabled and g_Mode in (Mode.VISUAL, Mode.VISUAL_LINE, Mode.VISUAL_BLOCK))
 
 
 def update_visual_selection():
@@ -3386,7 +3396,11 @@ def handle_normal_char(ch: str):
         elif ch == "c":
             N10X.Editor.ExecuteCommand("CollapseRegion")
         elif ch == "o":
-            N10X.Editor.ExecuteCommand("ExpandRegion")
+            N10X._vim_folding_cmd = True
+            try:
+                N10X.Editor.ExecuteCommand("ExpandRegion")
+            finally:
+                N10X._vim_folding_cmd = False
         elif ch == "a":
             N10X.Editor.ExecuteCommand("ToggleCollapseExpandRegion")
         elif ch == "R":
@@ -4735,7 +4749,11 @@ def handle_visual_char(ch: str):
         elif ch == "c":
             N10X.Editor.ExecuteCommand("CollapseRegion")
         elif ch == "o":
-            N10X.Editor.ExecuteCommand("ExpandRegion")
+            N10X._vim_folding_cmd = True
+            try:
+                N10X.Editor.ExecuteCommand("ExpandRegion")
+            finally:
+                N10X._vim_folding_cmd = False
         elif ch == "a":
             N10X.Editor.ExecuteCommand("ToggleCollapseExpandRegion")
         return
@@ -5252,8 +5270,9 @@ def exit_insert_timer_check():
 
 def handle_insert_key(key: Key) -> bool:
     """Return True to suppress 10x handling, False to let 10x handle natively."""
-    if VimUser is not None:
-        res = VimUser.UserHandleInsertModeKey(key)
+    vuser = _get_vim_user()
+    if vuser is not None:
+        res = vuser.UserHandleInsertModeKey(key)
         if res == UserHandledResult.HANDLED:
             return True
         if res == UserHandledResult.PASS_TO_10X:
@@ -5963,8 +5982,9 @@ def _execute_set_option(arg_str: str) -> bool:
 
 def SubmitCommandline(command: str, from_nested: bool = False) -> bool:
     """Execute an Ex command string (e.g. ':w', ':%s/a/b/g', ':10,20d')."""
-    if not from_nested and VimUser is not None:
-        user_res = VimUser.UserHandleCommandline(command)
+    vuser = _get_vim_user()
+    if not from_nested and vuser is not None:
+        user_res = vuser.UserHandleCommandline(command)
         if user_res == UserHandledResult.HANDLED:
             return True
         if user_res == UserHandledResult.PASS_TO_10X:
@@ -6821,8 +6841,9 @@ def dispatch_key(key: Key, from_replay: bool = False) -> bool:
             return suppressed
 
         # VimUser override for Normal / Visual modes
-        if not from_replay and VimUser is not None:
-            ures = VimUser.UserHandleCommandModeKey(key)
+        vuser = _get_vim_user()
+        if not from_replay and vuser is not None:
+            ures = vuser.UserHandleCommandModeKey(key)
             if ures == UserHandledResult.HANDLED:
                 if not key.control and not key.alt and (len(key.key) == 1 or key.key == "Space"):
                     globals()["g_SuppressNextUserChar"] = True
@@ -6887,8 +6908,9 @@ def dispatch_char(ch: str, from_replay: bool = False) -> bool:
         return True
 
     # VimUser character override for Normal / Visual modes (e.g. <Space> leader chords)
-    if not from_replay and VimUser is not None and hasattr(VimUser, "UserHandleCommandModeChar"):
-        ures = VimUser.UserHandleCommandModeChar(ch)
+    vuser = _get_vim_user()
+    if not from_replay and vuser is not None and hasattr(vuser, "UserHandleCommandModeChar"):
+        ures = vuser.UserHandleCommandModeChar(ch)
         if ures == UserHandledResult.HANDLED:
             return True
         if ures == UserHandledResult.PASS_TO_10X:
@@ -7044,6 +7066,7 @@ def EnableVim():
     if g_Opts.vim_enabled != enable_vim:
         g_Opts.vim_enabled = enable_vim
         if enable_vim:
+            N10X._vim_runtime = sys.modules[__name__]
             print("[nvim] Enabling 1-to-1 Neovim mode")
             N10X.Editor.AddOnInterceptCharKeyFunction(OnInterceptCharKey)
             N10X.Editor.AddOnInterceptKeyFunction(OnInterceptKey)
@@ -7078,6 +7101,7 @@ def InitialiseVim():
 
 
 if __name__ == "__main__":
+    N10X._vim_runtime = sys.modules[__name__]
     N10X.Editor.AddOnSettingsChangedFunction(OnSettingsChanged)
     N10X.Editor.AddCommandPanelHandlerFunction(HandleCommandPanelCommand)
     N10X.Editor.CallOnMainThread(InitialiseVim)

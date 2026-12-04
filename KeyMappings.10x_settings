@@ -186,10 +186,10 @@ Control Alt Up:              MovePanelUp
 Control Alt Down:            MovePanelDown
 
 # Move the current panel focus left
-#Alt Left:                    MovePanelFocusLeft
+Shift Alt Left:                    MovePanelFocusLeft
 
 # Move the current panel focus right
-#Alt Right:                   MovePanelFocusRight
+shift Alt Right:                   MovePanelFocusRight
 
 # Move the current panel focus up
 #Alt Up:                      MovePanelFocusUp
@@ -582,3 +582,9 @@ Alt W:						 DeleteWord
 Alt I:                       IncrementList
 
 Alt T:                       TransposeWords
+
+Alt Shift N:                 NormalizeWhitespace
+
+Alt Control S:               ExpandSelection
+
+Alt Shift S:                 ContractSelection

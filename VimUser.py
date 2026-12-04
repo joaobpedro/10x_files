@@ -6,44 +6,62 @@ from Vim import UserHandledResult, Key
 # VimUser - Personal Neovim Leader Keybindings (<Space>) for CustomUtils
 # Keeps Vim.py vanilla while exposing 2-keystroke chords in Normal & Visual modes.
 #------------------------------------------------------------------------
+N10X._vim_user_runtime = sys.modules[__name__]
 _leader_pending = False
 
 _LEADER_HELP = (
-    "<Space>: [j]ump [a]lign [A]norm+align [n]orm [m]ul [x]math "
-    "[r]ound [2]pow2 [s]tats [i]nc [c]lean2if [o]utline [t]odo [T]able | Esc"
+    "<Space>: [j]ump [/]occur [o]utline [v/V]expand [a/A]lign [n]orm [S]ort [N]um "
+    "[=]calc [m]ul [x]math [r]ound [2]pow2 [s]tats [i]nc [k]eep [f]lush [u]niq [b]lank [w/W]swap [C]ase [c]lean [t/T]md"
 )
 
 # Map second character after <Space> -> CustomUtils function name
 _LEADER_ACTIONS = {
+    # Navigation & Outline
     "j": "JumpToChar",
+    "o": "JumpTo2ifSection",
+    "/": "Occur",
+    # Table, Whitespace & Alignment
     "a": "AlignBy",
     "A": "NormalizeAndAlign",
     "n": "NormalizeWhitespace",
+    "S": "SortByColumn",
+    "N": "RectangleNumberLines",
+    # Numbers & Calc
+    "=": "InlineCalc",
     "m": "MultiplySelection",
     "x": "MathSelection",
     "r": "RoundSelection",
     "2": "ApproximatePowerOfTwo",
     "s": "StatsSelection",
     "i": "IncrementList",
+    # Line Filtering & Cleanup
+    "k": "KeepLines",
+    "f": "FlushLines",
+    "u": "DeleteDuplicateLines",
+    "b": "DeleteBlankLines",
     "c": "Clean2ifFile",
-    "o": "JumpTo2ifSection",
+    # Region, Multi-Cursor & Case
+    "v": "ExpandSelection",
+    "V": "ContractSelection",
+    "w": "SwapSelections",
+    "W": "RotateSelections",
+    "C": "CycleCase",
+    # Markdown
     "t": "ToggleCheckbox",
     "T": "FormatMarkdownTables",
 }
 
 
 def _get_vim_mod():
-    return sys.modules.get("Vim")
+    return getattr(N10X, "_vim_runtime", None) or sys.modules.get("Vim")
 
 
 def _get_custom_utils():
-    cu = sys.modules.get("CustomUtils")
-    if cu is None:
-        try:
-            import CustomUtils as cu
-        except Exception:
-            return None
-    return cu
+    return (
+        getattr(N10X, "_custom_utils_runtime", None)
+        or sys.modules.get("CustomUtils")
+        or sys.modules.get("__main__")
+    )
 
 
 def _cancel_leader():
@@ -61,7 +79,7 @@ def UserHandleCommandModeKey(key: Key) -> UserHandledResult:
     if not _leader_pending:
         return UserHandledResult.UNHANDLED
 
-    # Ignore bare modifier presses so Shift+<key> chords like <Space>A or <Space>T work
+    # Ignore bare modifier presses so Shift+<key> chords like <Space>A or <Space>S work
     if key.key in ("Shift", "Control", "Alt"):
         return UserHandledResult.UNHANDLED
 
